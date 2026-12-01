@@ -1,0 +1,12 @@
+CLARIFICATION ADDENDUM NO. 01 - MAIN TRANSFORMER
+(demo data only, not a real tender)
+
+1. General
+1.1 The Bidder shall submit the guaranteed technical particulars in the format of Appendix A, and all values shall be stated in SI units.
+1.2 The transformer shall be designed for continuous operation at the site conditions specified in the Specification. Bidders must state any derating that applies above 45 °C ambient temperature.
+
+2. Technical Requirements
+2.1 The on-load tap changer shall be suitable for at least 70,000 operations between overhauls and shall be supplied with an online oil filtration unit.
+2.2 Impedance voltage at principal tapping: 12.0 %, tolerance ± 5 % on the principal tapping position.
+2.3 The Supplier shall submit a transportation study demonstrating that the shock impact recorded in transit does not exceed 3 g.
+2.4 Routine tests shall be witnessed by the Purchaser's representative. The Supplier shall give 30 days' prior written notice of the test date.

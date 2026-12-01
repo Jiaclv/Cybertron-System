@@ -95,6 +95,22 @@ def test_rerun_never_touches_human_review_and_links_duplicates(document_id):
     assert document["requirement_count"] == first["stats"]["requirements_created"] and document["last_run_id"] == second["run_id"]
 
 
+def test_safety_net_flags_existing_pending_candidates_but_not_reviewed_ones(document_id):
+    run_extraction(BLOCKS, document_id, "rules", None, PARSER)
+    with transaction() as conn:
+        conn.execute("UPDATE requirements SET workflow_state = 'approved', compliance_status = 'met' WHERE original_text = ?", ("质保期不得低于 24 个月。",))
+    run = run_extraction(BLOCKS, document_id, "hybrid", FakeLLM(SCRIPT), PARSER)
+    assert run["stats"]["duplicates_existing"] == 3 and run["stats"]["requirements_created"] == 1
+    assert run["stats"]["needs_review_flagged_existing"] == 1
+    with connect() as conn:
+        items = {item["original_text"]: item for item in list_requirements(conn)}
+    flagged = items["卖方应提供备品备件清单。"]
+    assert flagged["needs_review"] is True and "LLM 未抽取" in flagged["review_reason"]
+    reviewed = items["质保期不得低于 24 个月。"]
+    assert reviewed["needs_review"] is False and (reviewed["workflow_state"], reviewed["compliance_status"]) == ("approved", "met")
+    assert items["投标人应提供型式试验报告。"]["needs_review"] is False
+
+
 def test_rejections_are_persisted_with_reasons(document_id):
     script = lambda user: {"verdicts": verdicts_for(user), "requirements": [requirement("p1", "投标人应提供例行试验报告。", mandatory=True, modality="应")]}  # noqa: E731
     run = run_extraction(BLOCKS, document_id, "hybrid", FakeLLM(script), PARSER)

@@ -16,6 +16,12 @@ export function formatTime(value: string) {
 }
 
 export function formatAuditDetail(action: string, detail: string) {
+  if (action === 'extraction_run') {
+    try {
+      const run = JSON.parse(detail) as Record<string, number | string | null>
+      return `模式 ${run.mode}${run.model ? ` · ${run.model}` : ''} · 新增 ${run.created} 条 · LLM 通过 ${run.llm_accepted} · 拒收 ${run.llm_rejected} · 需复核 ${run.needs_review}`
+    } catch { return detail }
+  }
   if (action !== 'requirement_updated') return detail
   try {
     const changes = JSON.parse(detail) as Record<string, string>

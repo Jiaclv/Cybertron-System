@@ -13,18 +13,18 @@ interface Props {
 export function Dashboard({ data, highRisk, onNavigate, onSelectRequirement }: Props) {
   const total = data.stats.total || 1
   const metrics = [
-    { label: '需求候选', value: data.stats.total, detail: `${data.documents} 份文档已结构化`, icon: ListChecks },
-    { label: '强制义务', value: data.stats.mandatory, detail: `${Math.round(data.stats.mandatory / total * 100)}% 的规则候选为强制项`, icon: CheckCircle2 },
-    { label: '高风险关注', value: data.stats.high_risk, detail: '消防、安全、验收等关键词', icon: ShieldAlert },
-    { label: '已批准', value: data.stats.approved, detail: `${data.stats.unknown} 条符合性仍待判断`, icon: CheckCircle2 },
+    { label: '需求候选', value: data.stats.total, detail: `${data.documents} 份文档已结构化 · ${data.stats.llm_sourced} 条来自 LLM`, icon: ListChecks },
+    { label: '强制义务', value: data.stats.mandatory, detail: `${Math.round(data.stats.mandatory / total * 100)}% 的候选为强制项`, icon: CheckCircle2 },
+    { label: '高风险关注', value: data.stats.high_risk, detail: '人身、合同、交付、合规等风险归因', icon: ShieldAlert },
+    { label: '已批准', value: data.stats.approved, detail: `${data.stats.needs_review} 条需复核 · ${data.stats.unknown} 条待判断`, icon: CheckCircle2 },
   ]
   return <div className="view-stack dashboard-view">
-    <PageTitle title="让每一条承诺，都能回到原文。" description="从复杂招标资料到可评审、可追踪的工程需求，把 AI 建议与正式承诺分开管理。" actions={<>
+    <PageTitle title="让每一条承诺，都能回到原文。" description="从复杂招标资料到可评审、可追踪的工程需求：LLM 负责理解，确定性系统负责治理，AI 建议与正式承诺分开管理。" actions={<>
       <button className="button button-secondary" onClick={() => onNavigate('requirements')}>进入评审 <ArrowRight size={16} /></button>
       <button className="button button-primary" onClick={() => onNavigate('documents')}><FileUp size={16} /> 导入招标文件</button>
     </>} />
 
-    <div className="sample-notice"><span>演示环境</span><p>当前内容来自内置储能项目样例，用于验证完整工作流，不代表真实客户数据。</p></div>
+    <div className="sample-notice"><span>演示环境</span><p>当前内容来自内置的变压器出口投标样例（中英各一份），用于验证完整工作流，不代表真实客户数据。</p></div>
 
     <section className="metric-grid" aria-label="项目关键指标">
       {metrics.map(metric => { const Icon = metric.icon; return <div className="metric" key={metric.label}>
@@ -43,7 +43,7 @@ export function Dashboard({ data, highRisk, onNavigate, onSelectRequirement }: P
             <div className="bar-track"><span style={{ width: `${Math.max(8, item.value / Math.max(...data.disciplines.map(d => d.value)) * 100)}%` }} /></div>
           </div>)}
         </div>
-        <div className="chart-foot"><span>规则分类结果，可在后续模型模块中替换</span><span>共 {data.stats.total} 条</span></div>
+        <div className="chart-foot"><span>规则或 LLM 分类 · 变压器域标签集（草稿，待工厂确认）</span><span>共 {data.stats.total} 条</span></div>
       </section>
       <section className="panel risk-panel">
         <div className="panel-heading"><div><span className="section-kicker">REVIEW QUEUE</span><h2>优先复核</h2></div><CircleAlert size={20} /></div>
@@ -60,8 +60,8 @@ export function Dashboard({ data, highRisk, onNavigate, onSelectRequirement }: P
     <section className="pipeline-section">
       <div className="panel-heading"><div><span className="section-kicker">CONTROLLED PIPELINE</span><h2>可重放的处理链</h2></div><span className="quiet-label">事实、建议与审批分离</span></div>
       <div className="pipeline">
-        {['文档解析', '候选抽取', '混合检索', '人工评审', 'Polarion'].map((label, index) => <div className="pipeline-node" key={label}>
-          <span>{index + 1}</span><div><strong>{label}</strong><small>{index === 4 ? '连接器待接入' : index === 2 ? 'BM25 + VECTOR + RRF' : '模块已启用'}</small></div>
+        {[['文档解析', 'BLOCK ID + 坐标'], ['LLM + 规则抽取', '逐块判定'], ['校验门 A/B', '引文 · 数值 · 标签'], ['人工评审', '模块已启用'], ['Polarion', '连接器待接入']].map(([label, hint], index) => <div className="pipeline-node" key={label}>
+          <span>{index + 1}</span><div><strong>{label}</strong><small>{hint}</small></div>
           {index < 4 && <GitBranch size={16} aria-hidden="true" />}
         </div>)}
       </div>
@@ -72,7 +72,7 @@ export function Dashboard({ data, highRisk, onNavigate, onSelectRequirement }: P
       <div className="activity-list">
         {data.audits.map(event => <div className="activity-row" key={event.id}>
           <span className={`activity-icon ${event.action === 'requirement_updated' ? 'updated' : ''}`}><ListChecks size={15} /></span>
-          <div><strong>{event.action === 'document_ingested' ? '文档完成结构化' : event.action === 'document_deleted' ? '文档已删除' : event.action === 'embedding_reindexed' ? '向量索引已重建' : '需求评审已更新'}</strong><p>{formatAuditDetail(event.action, event.detail)}</p></div>
+          <div><strong>{event.action === 'document_ingested' ? '文档完成结构化' : event.action === 'document_deleted' ? '文档已删除' : event.action === 'embedding_reindexed' ? '向量索引已重建' : event.action === 'extraction_run' ? '抽取运行' : '需求评审已更新'}</strong><p>{formatAuditDetail(event.action, event.detail)}</p></div>
           <time>{formatTime(event.created_at)}</time>
         </div>)}
       </div>

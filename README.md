@@ -1,71 +1,78 @@
 # 赛博坦 · 需求智能工作台
 
-本地优先的招标需求智能 MVP。当前版本真实实现文档接入、确定性需求候选、原文证据、人工评审、混合检索、CSV 导出和可插拔 Embedding；不把未接入的 LLM、OCR 或 Polarion 能力伪装成成功。
+本地优先的招标需求智能工作台。原则：**LLM 负责理解，确定性系统负责治理**——解析器给出块与坐标，LLM 只能引用块并逐字引用原文，校验门拦截编造证据，评审与审计不交给模型。
+
+## 这一版实现的内容
+
+- **DocumentModel 解析**：TXT / Markdown / DOCX / PDF 解析成带稳定 `block_id`、页码、坐标、表格结构的块序列。PDF 按行距、行尾参差和字体合并段落，识别标题层级、页眉页脚和带线表格；DOCX 保持段落与表格顺序；扫描页只标记"需要 OCR"，不生成文本。
+- **LLM 需求抽取**：按单元调用模型，要求对每个块给出判定（需求 / 非需求 / 不确定）并输出原子需求；未配置模型时只走规则通道并在界面明确显示"未配置"。
+- **校验门 A（证据）**：`block_id` 必须在本单元内；引文必须逐字出现在所引块（容忍空白、全半角、冒号逗号等排版差异）；需求文本里的数字必须在原文；强制表达必须出现在引文中。
+- **校验门 B（标签）**：分类 / 专业 / 风险必须属于标签集，风险理由必填。未通过的建议只记录原因，不进入评审界面。
+- **规则通道 v2**：中英双语触发词，按块取句，长片段拆句而不是丢弃。它是无 LLM 时的候选来源，也是有 LLM 时的召回安全网——规则命中而 LLM 未覆盖的片段以"需复核"进入人工队列。
+- **抽取运行记录**：每次抽取记录模式、模型、提示词版本、覆盖率、通过 / 拒收及原因、安全网补入、token 与警告。重新抽取只新增候选，不改动已有人工评审。
+- **A/B 评测**：金标集格式、标注骨架生成和对照脚本，见 `evaluation/README.md`。
+- **界面**：评审抽屉显示来源块、抽取来源、模型与提示词版本、校验状态、风险理由；需求矩阵支持"仅看需复核"；文档详情显示运行统计并可重新抽取；模块页显示 LLM 状态与真实连通测试。
 
 ## 启动
 
-环境：Windows、Node.js 20+、Python 3.12+。
+环境：Windows、Python 3.12+；Node.js 20+（仅前端构建 / 开发需要）。
 
 ```bash
-python -m venv --system-site-packages .venv
+python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 npm --prefix app install
 npm run build
 npm run dev
 ```
 
-打开 `http://localhost:7100/`。`npm run dev -- --host 127.0.0.1 --port 7100` 会同时启动 Vite 与本地 FastAPI；关闭启动进程即可停止两者。
+打开 `http://localhost:7100/`。`npm run dev` 同时启动 Vite 与本地 FastAPI（127.0.0.1:8765）。
 
-生产构建由 `npm run build` 生成到 `app/dist/`。也可单独运行：
+只运行后端（前端已构建到 `app/dist/`，由同一服务提供）：
 
 ```bash
 .venv\Scripts\python.exe -m uvicorn server.main:app --host 127.0.0.1 --port 8765
 ```
 
-此时访问 `http://127.0.0.1:8765/`，API 与已构建前端由同一本地服务提供。
+## 接入 LLM
 
-## 接入您的 Embedding API
+1. 将 `.env.example` 复制为 `.env`，填写 `CYBERTRON_LLM_BASE_URL`、`CYBERTRON_LLM_MODEL`、`CYBERTRON_LLM_API_KEY`（本地部署模型可留空）。
+2. 重启后进入"模块与接入"，点击"测试当前 LLM"做一次真实调用。
+3. 上传文档默认使用 hybrid 模式；已有文档可在文档详情里"重新抽取"。
 
-1. 将 `.env.example` 复制为项目根目录的 `.env`。
-2. 按实际服务填写：
+接口兼容 OpenAI `/chat/completions`（`response_format: json_object`，不支持的模型可设 `CYBERTRON_LLM_JSON_MODE=none`）。格式错误会给模型一次修正机会；超时、限流、5xx 退避重试；输出截断、空内容、鉴权失败直接报错。密钥只由本地后端读取。
 
-```dotenv
-CYBERTRON_EMBEDDING_PROVIDER=openai_compatible
-CYBERTRON_EMBEDDING_BASE_URL=https://your-endpoint.example/v1
-CYBERTRON_EMBEDDING_MODEL=your-embedding-model
-CYBERTRON_EMBEDDING_API_KEY=your-secret
-CYBERTRON_EMBEDDING_DIM=1024
-CYBERTRON_EMBEDDING_TIMEOUT=30
-```
+> 招标文件会作为待分析数据发送给所配置的模型服务。使用外部 API 前请确认客户保密要求。
 
-3. 重启后进入“模块与接入”，先点“测试当前 Embedding”，再按需点“重建当前模型索引”。
+Embedding 配置方式不变，见 `.env.example`；本地哈希向量只用于链路联调，不是语义模型。
 
-请求会发送到 `${CYBERTRON_EMBEDDING_BASE_URL}/embeddings`，请求体兼容 OpenAI 的 `model / input / encoding_format` 形式。`DIM` 必须等于 API 实际返回维度。密钥只由本地后端读取，不进入前端代码或 API 响应；`.env` 已加入 `.gitignore`。
+## 抽取模式
 
-默认 `local` 是确定性的哈希向量适配器，只用于离线链路联调，不是语义模型，不能用来宣称生产检索效果。切换模型后，现有需求原文、评审状态和来源证据不变；系统先获取全部新向量，再在一个数据库事务中替换索引。
+| 模式 | 行为 |
+|---|---|
+| `hybrid`（默认） | LLM 建议为主；规则命中而 LLM 未覆盖的片段标为"需复核"进入队列 |
+| `llm` | 只保留通过校验的 LLM 建议，规则命中未覆盖只统计（A/B 对照用） |
+| `rules` | 只用规则通道 |
 
-## 模块结构
+通过 `CYBERTRON_EXTRACT_MODE` 设默认值；重新抽取时可单独选择。LLM 未配置时 `hybrid` / `llm` 自动退回 `rules` 并给出警告。
+
+## 目录结构
 
 ```text
-app/src/components/       中文工作台、评审抽屉、文档查看器、检索与模块页面
-server/main.py           HTTP API 与本地静态前端服务
-server/db.py             SQLite schema、事务与 Canonical Requirement 查询
-server/services/         文档解析、候选抽取、入库、混合检索、索引重建
-server/embeddings/       EmbeddingProvider、本地实现、OpenAI-compatible 实现
-server/data/             本地数据库与原始文件（运行后生成）
-tests/                   API、评审约束、检索、重建和适配器契约测试
-scripts/dev.mjs          前后端统一开发入口与 CLI host/port 转发
-scripts/verify-ui.mjs    真实浏览器端到端验收（使用本机 Chrome）
+server/main.py                 HTTP API 与本地静态前端服务
+server/db.py                   SQLite schema、增量迁移、查询
+server/taxonomy.py             变压器域标签集（草稿）与规则词典，LLM 与规则共用
+server/llm/                    LLMProvider 边界、OpenAI 兼容适配器、配置工厂
+server/embeddings/             EmbeddingProvider、本地实现、OpenAI-compatible 实现
+server/services/document_model.py   解析器：DocumentModel、块 ID、页码、坐标、表格
+server/services/extraction.py       规则通道 v2
+server/services/llm_extraction.py    分单元、提示词、校验门 A/B
+server/services/extraction_runs.py   抽取运行编排、安全网、落库与统计
+app/src/                        React 工作台
+tests/                          pytest（含解析器、校验门对抗用例、编排、适配器契约）
+tests/fake_llm_server.py        本地假模型服务，仅用于联调界面和 HTTP 链路
+scripts/eval_extraction.py      A/B 对照评测
+evaluation/                     金标集说明、示例、结果输出
 ```
-
-## 已实现与边界
-
-- 文档：TXT、Markdown、CSV、JSON、文本型 PDF、DOCX；单文件 12 MB；按 SHA-256 防止重复入库。
-- 抽取：可重放规则候选，保留页、段落与原文；不是大模型语义抽取。
-- 检索：SQLite FTS5 BM25、当前模型向量余弦、RRF（k=60）；展示两路排名，排序分不是正确率。
-- 评审：符合性、工作流、负责人、意见、修订版本与审计事件；“待判断”不能直接批准。
-- 安全：服务默认绑定本机；当前是单用户 MVP，企业 SSO、多角色 ACL、提示注入防护与网络出口策略尚未实现。
-- 待接入：扫描件 OCR、LLM 抽取、正式模型质量评测、企业权限、Polarion REST 写回与冲突对账。
 
 ## 验证
 
@@ -73,8 +80,15 @@ scripts/verify-ui.mjs    真实浏览器端到端验收（使用本机 Chrome）
 .venv\Scripts\python.exe -m pytest -q
 npm --prefix app run lint
 npm --prefix app run build
-node scripts/verify-ui.mjs
-node scripts/smoke-dev.mjs
+.venv\Scripts\python.exe scripts\eval_extraction.py --gold evaluation\gold\example_主变技术规范书.json --modes rules
 ```
 
-浏览器脚本使用 `C:\Program Files\Google\Chrome\Application\chrome.exe`，并在 `verification/` 使用独立临时数据库；不会改写正式工作区。验收后应关闭脚本启动的服务并清理 `verification/`。
+联调 LLM 链路而不接真实模型：`tests\fake_llm_server.py` 会在本机 8899 端口返回结构化结果，并故意漏抽一句、篡改一个数字，用来观察安全网和校验门。
+
+## 已实现与边界
+
+- 已实现：文档解析、LLM 抽取与校验、规则安全网、运行记录、重新抽取、人工评审与审计、混合检索、CSV 导出、A/B 评测工具。
+- 标签集 `server/taxonomy.py` 是变压器出口业务的草稿（`transformer-draft-1`），需工厂确认后升级版本号。
+- 尚未实现：扫描件 OCR；证据模型与符合性建议（校验门 C，当前符合性仍由人工判断）；真实语义 Embedding 及其评测；操作人与角色；需求的合并 / 拆分编辑；文档增补版本与差异；Polarion 同步。
+- 大文件的 LLM 抽取目前在请求内同步执行，可能持续数分钟；后台任务队列是下一步。
+- 安全：当前是本地单用户 MVP。文档内容按不可信数据处理（内容与指令隔离、结构化输出、校验门），但提示注入专项测试、企业 SSO、多角色 ACL 与网络出口策略尚未实现。

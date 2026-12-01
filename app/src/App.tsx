@@ -73,7 +73,7 @@ export default function App() {
     {mobileNav && <div className="mobile-nav-overlay" onClick={event => { if (event.target === event.currentTarget) setMobileNav(false) }}><Sidebar active={view} onChange={navigate} mobile onClose={() => setMobileNav(false)} /></div>}
     <main className="main-area">
       <header className="topbar">
-        <div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setMobileNav(true)} aria-label="打开导航"><Menu size={21} /></button><span className="topbar-project">华东储能电站一期</span><span className="topbar-separator">/</span><strong>{titles[view]}</strong></div>
+        <div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setMobileNav(true)} aria-label="打开导航"><Menu size={21} /></button><span className="topbar-project">变压器出口投标 · 演示工作区</span><span className="topbar-separator">/</span><strong>{titles[view]}</strong></div>
         <div className="topbar-actions"><form className="global-search" onSubmit={event => { event.preventDefault(); startSearch(globalQuery) }}><Search size={16} /><input value={globalQuery} onChange={event => setGlobalQuery(event.target.value)} placeholder="检索需求与证据" aria-label="全局需求检索" /><kbd>Enter</kbd></form><a className="icon-button" href="/api/export/requirements.csv" download aria-label="导出全部需求" title="导出全部需求"><Download size={18} /></a><span className="user-chip" title="本地单用户工作区">PS</span></div>
       </header>
       <div className="content-area">
@@ -84,12 +84,12 @@ export default function App() {
           {view === 'requirements' && <Requirements items={requirements} onSelect={setSelected} />}
           {view === 'documents' && <Documents documents={documents} onPreview={setPreviewDocument} onChanged={loadAll} notify={notify} />}
           {view === 'search' && <SearchView key={searchVersion} initialQuery={searchQuery} onSelect={setSelected} />}
-          {view === 'modules' && <Modules embedding={dashboard.embedding} notify={notify} onChanged={loadAll} />}
+          {view === 'modules' && <Modules embedding={dashboard.embedding} llm={dashboard.llm} notify={notify} onChanged={loadAll} />}
         </>}
       </div>
     </main>
     {selected && <RequirementDrawer key={`${selected.id}-${selected.revision}`} item={selected} onClose={() => setSelected(null)} onSaved={saved} onLocate={id => { setSelected(null); navigate('documents'); setPreviewDocument(id) }} onFindSimilar={item => startSearch(item.original_text.slice(0, 100))} />}
-    {previewDocument && <DocumentDialog id={previewDocument} onClose={() => setPreviewDocument(null)} />}
+    {previewDocument && <DocumentDialog id={previewDocument} onClose={() => setPreviewDocument(null)} onChanged={loadAll} notify={notify} />}
     {toast && <div className="toast" role="status"><CheckCircle2 size={18} /><span>{toast}</span><button className="icon-button" onClick={() => setToast('')} aria-label="关闭提示"><X size={16} /></button></div>}
   </div>
 }

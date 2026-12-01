@@ -118,6 +118,11 @@ def run_extraction(blocks: list[Block], document_id: str, mode: str = "hybrid", 
         existing = {normalize_for_match(row["original_text"]): row["id"] for row in conn.execute("SELECT id, original_text FROM requirements WHERE document_id = ?", (document_id,))}
     fresh = [candidate for candidate in unique if normalize_for_match(candidate["quote"]) not in existing]
     duplicates = [candidate for candidate in unique if normalize_for_match(candidate["quote"]) in existing]
+    # 安全网命中却与已有候选重复时，给尚未评审的已有需求打上"需复核"标记；不触碰人工评审字段。
+    safety_duplicates = [(existing[normalize_for_match(candidate["quote"])], candidate["review_reason"]) for candidate in duplicates if candidate.get("needs_review")]
+    with connect() as conn:
+        flaggable = {row["id"] for row in conn.execute(f"SELECT id FROM requirements WHERE workflow_state = 'pending' AND needs_review = 0 AND id IN ({','.join('?' * len(safety_duplicates))})", [identifier for identifier, _ in safety_duplicates])} if safety_duplicates else set()
+    flagged_existing = [(identifier, reason) for identifier, reason in safety_duplicates if identifier in flaggable]
     provider = get_provider()
     vectors = provider.embed([candidate["quote"] for candidate in fresh]) if fresh else []
 
@@ -152,6 +157,7 @@ def run_extraction(blocks: list[Block], document_id: str, mode: str = "hybrid", 
         "requirements_created": len(fresh),
         "duplicates_existing": len(duplicates),
         "needs_review": sum(1 for candidate in fresh if candidate.get("needs_review")),
+        "needs_review_flagged_existing": len(flagged_existing),
         "prompt_tokens": llm_result.prompt_tokens if llm_result else 0,
         "completion_tokens": llm_result.completion_tokens if llm_result else 0,
         "elapsed_ms": llm_result.elapsed_ms if llm_result else 0,
@@ -181,6 +187,7 @@ def run_extraction(blocks: list[Block], document_id: str, mode: str = "hybrid", 
             conn.execute(SUGGESTION_INSERT, _suggestion_values(run_id, document_id, candidate, requirement_id, "accepted", [], timestamp))
         for candidate in duplicates:
             conn.execute(SUGGESTION_INSERT, _suggestion_values(run_id, document_id, candidate, existing[normalize_for_match(candidate["quote"])], "accepted", [], timestamp))
+        conn.executemany("UPDATE requirements SET needs_review = 1, review_reason = ? WHERE id = ?", [(reason, identifier) for identifier, reason in flagged_existing])
         conn.execute("UPDATE documents SET requirement_count = (SELECT COUNT(*) FROM requirements WHERE document_id = ?), last_run_id = ? WHERE id = ?", (document_id, run_id, document_id))
         conn.execute(
             "INSERT INTO audit_events(requirement_id, action, detail, created_at) VALUES(NULL,'extraction_run',?,?)",
