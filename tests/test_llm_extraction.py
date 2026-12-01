@@ -118,6 +118,25 @@ def test_missing_verdicts_and_call_failures_are_visible_not_hidden():
     assert [item.raw.quote for item in result.accepted] == [B]
 
 
+def test_quote_must_be_long_enough_to_be_evidence():
+    blocks = _blocks(A)
+    assert gate_a(_raw(quote="应"), blocks, "") == ["quote_too_short"]
+    assert gate_a(_raw(quote="12 %", requirement_text="主变压器在主分接位置下的短路阻抗电压为 12 %"), blocks, "")[0] == "quote_too_short"
+    assert gate_a(_raw(quote="型式试验报告", requirement_text="投标人提供型式试验报告"), blocks, "") == []
+
+
+def test_unit_cap_skips_without_failing_and_same_quote_split_survives():
+    blocks = [Block(f"p{index}", index, 1, "paragraph", f"{index}.1 设备应满足要求{index}。") for index in range(1, 4)]
+    script = lambda user: {"verdicts": verdicts_for(user), "requirements": [requirement(block_id, info["text"]) for block_id, info in unit_blocks(user).items()]}  # noqa: E731
+    result = extract_with_llm(blocks, FakeLLM(script), max_chars=30, max_units=2)
+    assert result.ok and result.truncated and result.calls == 2 and result.units == 3
+    assert [item["unit"] for item in result.skipped] == [2] and result.skipped_blocks == {"p3"}
+    sentence = "卖方应提供备品备件清单，并明确供货周期。"
+    split_script = lambda user: {"verdicts": verdicts_for(user), "requirements": [requirement("p1", sentence, text="卖方应提供备品备件清单。"), requirement("p1", sentence, text="卖方应明确备件供货周期。")]}  # noqa: E731
+    result = extract_with_llm([Block("p1", 1, 1, "paragraph", sentence)], FakeLLM(split_script))
+    assert [item.raw.requirement_text for item in result.accepted] == ["卖方应提供备品备件清单。", "卖方应明确备件供货周期。"]
+
+
 def test_all_calls_failing_is_not_ok():
     result = extract_with_llm(_blocks(A), FakeLLM(lambda user: (_ for _ in ()).throw(LLMError("连接模型服务失败"))))
     assert result.ok is False and result.accepted == [] and result.errors[0]["error"] == "连接模型服务失败"

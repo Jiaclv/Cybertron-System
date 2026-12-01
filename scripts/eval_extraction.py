@@ -137,7 +137,8 @@ def main() -> int:
     if any(item.get("mandatory") is None for item in gold_items):
         print("提示：金标里存在未填写 mandatory 的条目，召回统计将按原文是否含强制表达推断。")
 
-    os.environ.setdefault("CYBERTRON_EMBEDDING_PROVIDER", "local")
+    # 评测只看抽取结果：强制使用本地 Embedding，避免把 .env 里配置的外部 Embedding API 当成评测开销。
+    os.environ["CYBERTRON_EMBEDDING_PROVIDER"] = "local"
     llm = get_llm()
     results: dict[str, dict] = {}
     # Windows 下 SQLite 句柄可能到进程退出才释放，临时目录清理失败不应影响评测结果。

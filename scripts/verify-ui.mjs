@@ -96,14 +96,14 @@ try {
   // Hybrid search is a real API request and result opens the same review object.
   await page.getByRole('button', { name: '混合检索', exact: true }).click()
   const searchInput = page.getByRole('textbox', { name: '检索需求' })
-  await searchInput.fill('消防联动要求')
+  await searchInput.fill('套管爬电比距')
   await Promise.all([
     page.waitForResponse(response => response.url().endsWith('/api/search') && response.request().method() === 'POST'),
     page.getByRole('button', { name: '检索', exact: true }).click(),
   ])
   await page.locator('.search-result').first().waitFor()
   assert.ok(await page.locator('.search-result').count() > 0)
-  assert.match(await page.locator('.search-results').innerText(), /消防/)
+  assert.match(await page.locator('.search-results').innerText(), /套管/)
   await page.screenshot({ path: path.join(output, 'search-desktop.png'), fullPage: true })
   await page.locator('.search-result').first().click()
   const similarDrawer = page.getByRole('dialog', { name: /需求 REQ-/ })

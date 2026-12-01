@@ -144,6 +144,26 @@ def test_pdf_ruled_table_becomes_table_block_with_rows():
     assert [block.kind for block in model.blocks] == ["heading", "table", "paragraph"]
 
 
+def test_utf16_text_and_docx_expansion_guard(monkeypatch):
+    text = "1.1 变压器应为全新产品。"
+    for payload in (b"\xff\xfe" + text.encode("utf-16-le"), b"\xfe\xff" + text.encode("utf-16-be"), text.encode("utf-16-le")):
+        assert _parse("spec.txt", payload).blocks[0].text == text
+    with pytest.raises(ValueError, match="编码"):
+        _parse("spec.txt", b"\x00\x01\x02")
+    from docx import Document
+
+    import server.services.document_model as module
+
+    buffer = BytesIO()
+    Document().save(buffer)
+    docx_payload = buffer.getvalue()
+    monkeypatch.setattr(module, "MAX_DOCX_EXPANDED_SIZE", 10)
+    with pytest.raises(ValueError, match="解压后"):
+        _parse("spec.docx", docx_payload)
+    with pytest.raises(ValueError, match="Word"):
+        _parse("fake.docx", b"not a zip")
+
+
 def test_pdf_without_text_layer_is_flagged_not_faked():
     with pytest.raises(ValueError, match="文本层"):
         _parse("scan.pdf", make_pdf([{"lines": []}]))

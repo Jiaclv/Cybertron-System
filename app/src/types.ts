@@ -64,6 +64,7 @@ export interface RunStats {
   eligible_blocks: number
   verdicts: Record<string, number>
   units: number
+  units_skipped?: number
   llm_calls: number
   llm_accepted: number
   llm_rejected: number

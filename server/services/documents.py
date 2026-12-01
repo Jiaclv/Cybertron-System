@@ -10,7 +10,7 @@ from pathlib import Path
 from ..db import connect, database_path, now, transaction
 from ..embeddings import get_provider
 from .document_model import DocumentModel, parse_document
-from .extraction_runs import MODES, run_extraction
+from .extraction_runs import MODES, _search_text, run_extraction
 
 __all__ = ["default_mode", "ingest_document", "seed_database", "reindex_all"]
 
@@ -85,7 +85,7 @@ def reindex_all() -> dict:
     provider = get_provider()
     with connect() as conn:
         rows = conn.execute("SELECT id, original_text, normalized_text FROM requirements ORDER BY rowid").fetchall()
-    texts = [row["original_text"] if row["original_text"] == row["normalized_text"] else f"{row['original_text']} {row['normalized_text']}" for row in rows]
+    texts = [_search_text({"quote": row["original_text"], "requirement_text": row["normalized_text"]}) for row in rows]
     vectors: list[list[float]] = []
     for start in range(0, len(rows), 64):
         vectors.extend(provider.embed(texts[start:start + 64]))

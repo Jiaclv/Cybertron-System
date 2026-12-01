@@ -111,6 +111,12 @@ def test_upload_duplicate_export_and_delete(client):
     assert "设备应支持远程告警" not in client.get("/api/export/requirements.csv").content.decode("utf-8-sig")
 
 
+def test_upload_rejects_unknown_mode(client):
+    response = client.post("/api/documents", files={"file": ("m.txt", "设备应满足要求。\n".encode("utf-8"), "text/plain")}, data={"mode": "magic"})
+    assert response.status_code == 400 and "抽取模式" in response.json()["detail"]
+    assert len(client.get("/api/documents").json()["items"]) == 2
+
+
 def test_llm_settings_are_honest_when_unconfigured(client):
     settings = client.get("/api/settings/llm").json()
     assert settings["configured"] is False

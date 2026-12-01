@@ -6,7 +6,7 @@ import { formatBytes, formatTime } from '../lib/format'
 import { EmptyState, InlineError, PageTitle, StatusBadge } from './Ui'
 
 const modeLabels: Record<ExtractMode, string> = { rules: '仅规则通道', llm: '仅 LLM', hybrid: 'LLM + 规则安全网' }
-const verdictLabels: Record<string, string> = { requirement: '需求', not_requirement: '非需求', uncertain: '不确定', missing: '未判定', skipped: '跳过', needs_ocr: '需 OCR', rule_hit: '规则命中', no_rule_hit: '无命中' }
+const verdictLabels: Record<string, string> = { requirement: '需求', not_requirement: '非需求', uncertain: '不确定', missing: '未判定', not_processed: '未处理（达到上限）', skipped: '跳过', needs_ocr: '需 OCR', rule_hit: '规则命中', no_rule_hit: '无命中', rule_hit_uncovered: '规则补入' }
 
 function RunPanel({ run }: { run: ExtractionRun }) {
   const stats = run.stats
@@ -83,12 +83,13 @@ export function DocumentDialog({ id, onClose, onChanged, notify }: DialogProps) 
 
 interface Props {
   documents: DocumentSummary[]
+  llmConfigured: boolean
   onPreview: (id: string) => void
   onChanged: () => Promise<void>
   notify: (message: string) => void
 }
 
-export function Documents({ documents, onPreview, onChanged, notify }: Props) {
+export function Documents({ documents, llmConfigured, onPreview, onChanged, notify }: Props) {
   const input = useRef<HTMLInputElement>(null)
   const [uploading, setUploading] = useState(false)
   const [dragging, setDragging] = useState(false)
@@ -127,7 +128,7 @@ export function Documents({ documents, onPreview, onChanged, notify }: Props) {
       {uploading ? <LoaderCircle className="spin" size={30} /> : <UploadCloud size={30} />}
       <strong>{uploading ? '正在解析、抽取并建立索引…' : '选择或拖入一份招标文件'}</strong>
       <span>TXT / Markdown / CSV / JSON / PDF / DOCX · 单文件不超过 12 MB</span>
-      <small>扫描页只会标记为需要 OCR，不会把空解析伪装成成功；LLM 未配置时只走规则通道并明确提示</small>
+      <small>{llmConfigured ? '已配置模型：上传后会立即调用 LLM 抽取（会产生费用），扫描页只标记为需要 OCR' : 'LLM 未配置：当前只走规则通道；扫描页只会标记为需要 OCR，不会把空解析伪装成成功'}</small>
     </button>
     {error && <InlineError message={error} />}
     {notice && <div className="notice-line" role="status">{notice}</div>}

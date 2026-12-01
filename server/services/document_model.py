@@ -15,6 +15,7 @@ from pathlib import Path
 PARSER_VERSION = "docmodel-v1"
 SUPPORTED_EXTENSIONS = {".txt", ".md", ".csv", ".json", ".pdf", ".docx"}
 MAX_FILE_SIZE = 12 * 1024 * 1024
+MAX_DOCX_EXPANDED_SIZE = 200 * 1024 * 1024
 KIND_LABELS = {"heading": "标题", "paragraph": "段落", "list_item": "列表项", "table": "表格", "header_footer": "页眉页脚", "image_only_page": "无文本层页"}
 
 _MD_HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
@@ -134,10 +135,21 @@ def parse_document(filename: str, payload: bytes, document_hash: str) -> Documen
 
 
 def _decode_text(payload: bytes) -> str:
+    if payload.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return payload.decode("utf-16")
     try:
-        return payload.decode("utf-8-sig")
+        text = payload.decode("utf-8-sig")
     except UnicodeDecodeError:
-        return payload.decode("gb18030")
+        text = payload.decode("gb18030")
+    if "\x00" in text:
+        # 没有 BOM 的 UTF-16 会被 gb18030 "成功"解码成夹着 NUL 的乱码，这里再试一次 UTF-16。
+        try:
+            text = payload.decode("utf-16")
+        except UnicodeDecodeError as exc:
+            raise ValueError("无法识别文本编码：文件既不是 UTF-8 / GB18030，也不是 UTF-16") from exc
+        if "\x00" in text:
+            raise ValueError("无法识别文本编码：文件既不是 UTF-8 / GB18030，也不是 UTF-16")
+    return text
 
 
 def _text_heading_level(text: str) -> int | None:
@@ -185,6 +197,17 @@ def _build_docx(payload: bytes, builder: _Blocks, warnings: list[str]) -> list[P
     from docx.oxml.ns import qn
     from docx.table import Table
     from docx.text.paragraph import Paragraph
+
+    # DOCX 是 zip 包：先看解压后的总量，避免压缩炸弹把内存吃光。
+    import zipfile
+
+    try:
+        with zipfile.ZipFile(BytesIO(payload)) as archive:
+            expanded = sum(info.file_size for info in archive.infolist())
+    except zipfile.BadZipFile as exc:
+        raise ValueError("DOCX 文件损坏或不是有效的 Word 文档") from exc
+    if expanded > MAX_DOCX_EXPANDED_SIZE:
+        raise ValueError(f"DOCX 解压后超过 {MAX_DOCX_EXPANDED_SIZE // (1024 * 1024)} MB，已拒绝解析")
 
     document = DocxDocument(BytesIO(payload))
     page, max_page, page_info = 1, 1, False
@@ -378,23 +401,27 @@ def _build_pdf(payload: bytes, builder: _Blocks, warnings: list[str]) -> list[Pa
     pages: list[Page] = []
     with pdf:
         for number, page in enumerate(pdf.pages, start=1):
-            width, height = float(page.width or 0), float(page.height or 0)
-            images = len(page.images)
-            char_count = len(page.chars)
-            if char_count == 0 or (char_count < 30 and images >= 1):
-                pages.append(Page(number, width, height, has_text=False, needs_ocr=True, image_count=images))
-                records.append({"number": number, "width": width, "height": height, "ocr_text": " ".join(collapse(item["text"]) for item in (page.extract_text_lines() or []))})
-                continue
             try:
-                lines = page.extract_text_lines(strip=True, return_chars=True)
-                record = _pdf_page(number, width, height, images, lines, _pdf_tables(page))
-            except Exception as exc:
-                warnings.append(f"第 {number} 页解析失败（{type(exc).__name__}），该页未生成文本块")
-                pages.append(Page(number, width, height, has_text=False, needs_ocr=True, image_count=images))
-                records.append({"number": number, "ocr_text": ""})
-                continue
-            records.append(record)
-            pages.append(Page(number, width, height, has_text=True, image_count=images))
+                width, height = float(page.width or 0), float(page.height or 0)
+                images = len(page.images)
+                char_count = len(page.chars)
+                if char_count == 0 or (char_count < 30 and images >= 1):
+                    pages.append(Page(number, width, height, has_text=False, needs_ocr=True, image_count=images))
+                    records.append({"number": number, "width": width, "height": height, "ocr_text": " ".join(collapse(item["text"]) for item in (page.extract_text_lines() or []))})
+                    continue
+                try:
+                    lines = page.extract_text_lines(strip=True, return_chars=True)
+                    record = _pdf_page(number, width, height, images, lines, _pdf_tables(page))
+                except Exception as exc:
+                    warnings.append(f"第 {number} 页解析失败（{type(exc).__name__}），该页未生成文本块")
+                    pages.append(Page(number, width, height, has_text=False, needs_ocr=True, image_count=images))
+                    records.append({"number": number, "ocr_text": ""})
+                    continue
+                records.append(record)
+                pages.append(Page(number, width, height, has_text=True, image_count=images))
+            finally:
+                # pdfplumber 会把每页的字符对象留在内存里，大文件必须逐页释放。
+                page.flush_cache()
 
     text_pages = [record for record in records if "elements" in record]
     votes: Counter = Counter()

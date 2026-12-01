@@ -111,6 +111,34 @@ def test_safety_net_flags_existing_pending_candidates_but_not_reviewed_ones(docu
     assert items["投标人应提供型式试验报告。"]["needs_review"] is False
 
 
+def test_same_quote_claims_existing_once_and_split_requirements_are_kept(document_id):
+    run_extraction(BLOCKS, document_id, "rules", None, PARSER)
+    split_script = lambda user: {"verdicts": verdicts_for(user), "requirements": [requirement("p1", "投标人应提供型式试验报告。"), requirement("p1", "投标人应提供型式试验报告。", text="投标人须提交完整的型式试验报告。")]}  # noqa: E731
+    run = run_extraction(BLOCKS, document_id, "hybrid", FakeLLM(split_script), PARSER)
+    assert run["stats"]["llm_accepted"] == 2 and run["stats"]["requirements_created"] == 1 and run["stats"]["duplicates_existing"] == 3
+    with connect() as conn:
+        items = list_requirements(conn)
+        linked = [item for item in list_suggestions(conn, document_id) if item["run_id"] == run["run_id"] and item["source"] == "llm"]
+    assert [item["original_text"] for item in items].count("投标人应提供型式试验报告。") == 2
+    assert len(linked) == 2 and len({item["requirement_id"] for item in linked}) == 2
+
+
+def test_safety_net_block_verdict_and_unit_cap_are_recorded(document_id, monkeypatch):
+    def script(user: str) -> dict:
+        verdicts = [{"block_id": block_id, "verdict": "not_requirement" if block_id == "p2" else "requirement"} for block_id in unit_blocks(user)]
+        return {"verdicts": verdicts, "requirements": [requirement("p1", "投标人应提供型式试验报告。"), requirement("p3", "额定容量：240 MVA")]}
+
+    run = run_extraction(BLOCKS, document_id, "hybrid", FakeLLM(script), PARSER)
+    with connect() as conn:
+        verdicts = {row["block_id"]: row["verdict"] for row in conn.execute("SELECT block_id, verdict FROM block_verdicts WHERE run_id = ?", (run["run_id"],))}
+    assert verdicts == {"p1": "requirement", "p2": "rule_hit_uncovered", "p3": "requirement"}
+    monkeypatch.setenv("CYBERTRON_LLM_UNIT_CHARS", "40")
+    monkeypatch.setenv("CYBERTRON_LLM_MAX_UNITS", "1")
+    capped = run_extraction(BLOCKS, document_id, "llm", FakeLLM(script), PARSER)
+    assert capped["status"] == "completed" and capped["stats"]["units"] == 3 and capped["stats"]["units_skipped"] == 2
+    assert capped["stats"]["verdicts"]["not_processed"] == 2 and any("单元上限" in warning for warning in capped["stats"]["warnings"])
+
+
 def test_rejections_are_persisted_with_reasons(document_id):
     script = lambda user: {"verdicts": verdicts_for(user), "requirements": [requirement("p1", "投标人应提供例行试验报告。", mandatory=True, modality="应")]}  # noqa: E731
     run = run_extraction(BLOCKS, document_id, "hybrid", FakeLLM(script), PARSER)

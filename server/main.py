@@ -18,7 +18,7 @@ from .llm import LLMError, get_llm, llm_status
 from .schemas import ExtractRequest, RequirementPatch, SearchRequest
 from .services.document_model import MAX_FILE_SIZE, parse_document
 from .services.documents import default_mode, ingest_document, now, reindex_all, seed_database
-from .services.extraction_runs import blocks_from_rows, run_extraction
+from .services.extraction_runs import MODES, blocks_from_rows, run_extraction
 from .services.llm_extraction import DEFAULT_UNIT_CHARS
 from .services.retrieval import search
 from .taxonomy import CATEGORIES, DISCIPLINES, RISK_LEVELS, RISK_TYPES, TAXONOMY_VERSION
@@ -158,6 +158,8 @@ def run_detail(run_id: str) -> dict:
 @app.post("/api/documents", status_code=201)
 async def upload_document(file: UploadFile = File(...), mode: str = Form("")) -> dict:
     filename = Path(file.filename or "unnamed.txt").name
+    if mode and mode not in MODES:
+        raise HTTPException(400, f"不支持的抽取模式：{mode}（可选 rules / llm / hybrid）")
     payload = await file.read(MAX_FILE_SIZE + 1)
     try:
         model = parse_document(filename, payload, hashlib.sha256(payload).hexdigest())

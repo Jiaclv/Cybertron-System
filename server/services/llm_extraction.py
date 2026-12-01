@@ -92,8 +92,12 @@ def gate_a(raw: RawRequirement, unit_blocks: list[Block], context: str) -> list[
     errors: list[str] = []
     source = "\n".join(by_id[block_id].text for block_id in raw.block_ids)
     wider = source + "\n" + context
-    if not raw.quote.strip():
+    quote_key = normalize_for_match(raw.quote)
+    # 过短的引文（如只有"应"）能被任何原文包含，起不到证据作用。
+    if not quote_key:
         errors.append("empty_quote")
+    elif len(quote_key) < 3 or len(quote_key) * 3 < len(normalize_for_match(raw.requirement_text)):
+        errors.append("quote_too_short")
     elif not quote_in_source(raw.quote, source):
         errors.append("quote_not_in_source")
     missing = numbers_in(raw.requirement_text) - numbers_in(wider)
@@ -288,6 +292,7 @@ class LLMExtractionResult:
     rejected: list[Rejected] = field(default_factory=list)
     verdicts: dict[str, str] = field(default_factory=dict)
     errors: list[dict] = field(default_factory=list)
+    skipped: list[dict] = field(default_factory=list)
     units: int = 0
     calls: int = 0
     prompt_tokens: int = 0
@@ -299,13 +304,26 @@ class LLMExtractionResult:
     def ok(self) -> bool:
         return self.calls > 0 and not self.errors
 
+    @property
+    def truncated(self) -> bool:
+        return bool(self.skipped)
 
-def extract_with_llm(blocks: list[Block], llm: LLMProvider, max_chars: int = DEFAULT_UNIT_CHARS) -> LLMExtractionResult:
+    @property
+    def skipped_blocks(self) -> set[str]:
+        return {block_id for item in self.skipped for block_id in item["block_ids"]}
+
+
+def extract_with_llm(blocks: list[Block], llm: LLMProvider, max_chars: int = DEFAULT_UNIT_CHARS, max_units: int | None = None) -> LLMExtractionResult:
+    """max_units 是单次运行的调用上限：达到上限后剩余片段不调用模型，单独记为 skipped，不算失败。"""
     units = build_units(blocks, max_chars)
+    limit = len(units) if max_units is None else max(1, max_units)
     result = LLMExtractionResult(units=len(units), model=llm.model)
-    seen_quotes: set[str] = set()
+    seen: set[str] = set()
     started = time.perf_counter()
     for unit in units:
+        if unit.index >= limit:
+            result.skipped.append({"unit": unit.index, "block_ids": list(unit.blocks), "reason": f"达到单次运行单元上限 {limit}，未调用模型"})
+            continue
         try:
             response = llm.complete(messages_for(unit), UnitExtraction)
         except LLMError as exc:
@@ -323,10 +341,11 @@ def extract_with_llm(blocks: list[Block], llm: LLMProvider, max_chars: int = DEF
             if errors:
                 result.rejected.append(Rejected(raw.model_dump(), errors, unit.index))
                 continue
-            key = normalize_for_match(raw.quote)
-            if key in seen_quotes:
+            # 一句话可以拆成多条需求而共用同一段引文，去重键必须同时包含规范化文本。
+            key = normalize_for_match(raw.quote) + "\x1f" + normalize_for_match(raw.requirement_text)
+            if key in seen:
                 continue
-            seen_quotes.add(key)
+            seen.add(key)
             result.accepted.append(Accepted(raw, unit, unit.context_for(raw.block_ids)))
     for item in result.accepted:
         for block_id in item.raw.block_ids:

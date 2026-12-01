@@ -39,7 +39,7 @@ npm run dev
 2. 重启后进入"模块与接入"，点击"测试当前 LLM"做一次真实调用。
 3. 上传文档默认使用 hybrid 模式；已有文档可在文档详情里"重新抽取"。
 
-接口兼容 OpenAI `/chat/completions`（`response_format: json_object`，不支持的模型可设 `CYBERTRON_LLM_JSON_MODE=none`）。格式错误会给模型一次修正机会；超时、限流、5xx 退避重试；输出截断、空内容、鉴权失败直接报错。密钥只由本地后端读取。
+接口兼容 OpenAI `/chat/completions`（`response_format: json_object`，不支持的模型可设 `CYBERTRON_LLM_JSON_MODE=none`）。格式错误会给模型一次修正机会；超时、限流、5xx 退避重试；输出截断、空内容、鉴权失败直接报错。密钥只由本地后端读取。单次运行的调用次数有上限（`CYBERTRON_LLM_MAX_UNITS`，默认 500），超出部分不调用模型并给出警告。
 
 > 招标文件会作为待分析数据发送给所配置的模型服务。使用外部 API 前请确认客户保密要求。
 
@@ -81,6 +81,8 @@ evaluation/                     金标集说明、示例、结果输出
 npm --prefix app run lint
 npm --prefix app run build
 .venv\Scripts\python.exe scripts\eval_extraction.py --gold evaluation\gold\example_主变技术规范书.json --modes rules
+node scripts/verify-ui.mjs      # 真实 Chrome 走完整流程（使用本机 Chrome，独立临时数据库，截图写入 verification/）
+node scripts/smoke-dev.mjs      # 验证 npm run dev 入口能同时拉起前后端
 ```
 
 联调 LLM 链路而不接真实模型：`tests\fake_llm_server.py` 会在本机 8899 端口返回结构化结果，并故意漏抽一句、篡改一个数字，用来观察安全网和校验门。

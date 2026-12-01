@@ -82,7 +82,7 @@ export default function App() {
         {!loading && !error && dashboard && <>
           {view === 'overview' && <Dashboard data={dashboard} highRisk={requirements.filter(item => item.risk === 'high')} onNavigate={navigate} onSelectRequirement={setSelected} />}
           {view === 'requirements' && <Requirements items={requirements} onSelect={setSelected} />}
-          {view === 'documents' && <Documents documents={documents} onPreview={setPreviewDocument} onChanged={loadAll} notify={notify} />}
+          {view === 'documents' && <Documents documents={documents} llmConfigured={Boolean(dashboard.llm.configured)} onPreview={setPreviewDocument} onChanged={loadAll} notify={notify} />}
           {view === 'search' && <SearchView key={searchVersion} initialQuery={searchQuery} onSelect={setSelected} />}
           {view === 'modules' && <Modules embedding={dashboard.embedding} llm={dashboard.llm} notify={notify} onChanged={loadAll} />}
         </>}
