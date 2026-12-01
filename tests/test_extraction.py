@@ -21,6 +21,13 @@ def test_triggers_are_bilingual_and_exclude_common_false_positives():
     assert not is_mandatory("The Bidder should provide a schedule.")
 
 
+def test_ying_separates_modal_from_engineering_terms():
+    engineering = ("感应耐压试验按 IEC 60076-3 的规定进行。", "系统的响应特性见附表。", "油箱应力的计算见附录 A。", "应变片测量结果如下。", "应急照明灯具随主变供货。", "内应力已在出厂前消除。", "热应力分布见图 5。", "应用环境条件如下。", "供应范围见附件。")
+    assert all(not has_trigger(text) for text in engineering), [text for text in engineering if has_trigger(text)]
+    modal = ("变压器应当为全新产品。", "应给出运输冲击记录。", "应交付全套图纸。", "卖方应能提供备件。")
+    assert all(is_mandatory(text) and modality_evidence(text) == "应" for text in modal)
+
+
 def test_english_document_yields_candidates_instead_of_nothing():
     candidates = extract_rule_candidates([_block("2.1 The on-load tap changer shall be suitable for at least 70,000 operations between overhauls. 2.2 Impedance voltage at principal tapping: 12.0 %.")])
     assert len(candidates) == 1

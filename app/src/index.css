@@ -522,3 +522,28 @@ dialog::backdrop { background: oklch(0.18 0.025 225 / .52); backdrop-filter: blu
 .module-unconfigured { color: var(--warning); background: var(--warning-soft); }
 .api-config h3 { margin-top: 12px; color: var(--muted); font-size: 10px; font-weight: 550; letter-spacing: .04em; text-transform: uppercase; }
 @media (max-width: 900px) { .run-strip { grid-template-columns: repeat(3, 1fr); } }
+
+/* 文档查看器按块渲染与定位高亮 */
+.source-blocks-view { max-width: 72ch; margin: 0 auto; }
+.source-block { padding: 6px 10px; border-left: 2px solid transparent; border-radius: 4px; color: var(--ink); font-size: 13px; line-height: 1.9; white-space: pre-wrap; overflow-wrap: anywhere; cursor: default; }
+.source-block code { display: block; color: var(--muted); font-size: 9px; }
+.source-block:hover { background: var(--paper-deep); }
+.source-block.focused { border-left-color: var(--accent); background: var(--accent-soft); }
+.source-block.flash { animation: source-flash 1.4s ease-out; }
+@keyframes source-flash { from { background: var(--warning-soft); } to { background: var(--accent-soft); } }
+.viewer-tools { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.empty-page, .viewer-hint { color: var(--muted); font-size: 11px; }
+.viewer-hint { display: block; margin-top: 12px; line-height: 1.6; }
+.mini-requirement-button { display: block; width: 100%; text-align: left; }
+.mini-requirement-button > span { color: var(--accent-dark); font-size: 9px; }
+.mini-requirement.active { margin: 0 -6px; padding: 12px 6px; border-radius: 6px; background: var(--accent-soft); }
+.timer { color: var(--warning); font-size: 11px; }
+
+/* 评审导航与分页 */
+.step-nav { display: flex; align-items: center; gap: 6px; }
+.step-nav .button { min-height: 30px; padding: 0 8px; }
+.pager { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--muted); font-size: 10px; }
+.pager .button { min-height: 30px; padding: 0 10px; font-size: 10px; }
+.review-flag span { flex: 1; }
+.review-flag .button { min-height: 26px; margin-left: auto; padding: 0 10px; font-size: 10px; white-space: nowrap; }
+.loading-line { display: flex; align-items: center; gap: 6px; margin-top: 14px; color: var(--muted); font-size: 10px; }

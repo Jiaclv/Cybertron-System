@@ -29,12 +29,12 @@ export const api = {
   extract: (id: string, mode: ExtractMode) => request<{ run_id: string; mode: ExtractMode; status: string; error?: string; requirements_created: number; stats: RunStats }>(`/api/documents/${id}/extract`, json({ mode })),
   runs: (id: string) => request<{ items: ExtractionRun[] }>(`/api/documents/${id}/runs`),
   blocks: (id: string) => request<{ parser_version: string; block_count: number; ocr_page_count: number; items: DocumentBlock[] }>(`/api/documents/${id}/blocks`),
-  requirements: (params: { query?: string; status?: string; discipline?: string; needs_review?: boolean }) => {
+  requirements: (params: { query?: string; status?: string; discipline?: string; needs_review?: boolean; source?: 'llm' | 'rules' }) => {
     const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== undefined && value !== '' && value !== false).map(([key, value]) => [key, String(value)] as [string, string]))
     return request<{ items: Requirement[]; total: number }>(`/api/requirements?${query}`)
   },
   requirementDetail: (id: string) => request<RequirementDetail>(`/api/requirements/${id}`),
-  updateRequirement: (id: string, patch: Partial<Pick<Requirement, 'compliance_status' | 'workflow_state' | 'owner' | 'review_note'>>) =>
+  updateRequirement: (id: string, patch: Partial<Pick<Requirement, 'compliance_status' | 'workflow_state' | 'owner' | 'review_note'>> & { clear_review?: boolean }) =>
     request<{ requirement: Requirement }>(`/api/requirements/${id}`, {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch),
     }),

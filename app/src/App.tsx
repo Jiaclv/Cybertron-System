@@ -9,6 +9,7 @@ import { SearchView } from './components/SearchView'
 import { Sidebar } from './components/Sidebar'
 import { InlineError } from './components/Ui'
 import { api } from './lib/api'
+import { positionOf, stepRequirement } from './lib/requirementsFilter'
 import type { DashboardData, DocumentSummary, Requirement, ViewKey } from './types'
 
 const titles: Record<ViewKey, string> = { overview: '工作台总览', requirements: '需求评审', documents: '文档中心', search: '混合检索', modules: '模块与接入' }
@@ -20,6 +21,7 @@ export default function App() {
   const [requirements, setRequirements] = useState<Requirement[]>([])
   const [selected, setSelected] = useState<Requirement | null>(null)
   const [previewDocument, setPreviewDocument] = useState<string | null>(null)
+  const [focusBlock, setFocusBlock] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [mobileNav, setMobileNav] = useState(false)
@@ -88,8 +90,8 @@ export default function App() {
         </>}
       </div>
     </main>
-    {selected && <RequirementDrawer key={`${selected.id}-${selected.revision}`} item={selected} onClose={() => setSelected(null)} onSaved={saved} onLocate={id => { setSelected(null); navigate('documents'); setPreviewDocument(id) }} onFindSimilar={item => startSearch(item.original_text.slice(0, 100))} />}
-    {previewDocument && <DocumentDialog id={previewDocument} onClose={() => setPreviewDocument(null)} onChanged={loadAll} notify={notify} />}
+    {selected && <RequirementDrawer key={`${selected.id}-${selected.revision}`} item={selected} position={positionOf(requirements, selected.id)} onClose={() => setSelected(null)} onSaved={saved} onStep={offset => { const next = stepRequirement(requirements, selected.id, offset); if (next) setSelected(next) }} onLocate={item => { setSelected(null); navigate('documents'); setPreviewDocument(item.document_id); setFocusBlock(item.block_ids[0] ?? null) }} onFindSimilar={item => startSearch(item.original_text.slice(0, 100))} />}
+    {previewDocument && <DocumentDialog id={previewDocument} focusBlockId={focusBlock} onClose={() => { setPreviewDocument(null); setFocusBlock(null) }} onChanged={loadAll} notify={notify} />}
     {toast && <div className="toast" role="status"><CheckCircle2 size={18} /><span>{toast}</span><button className="icon-button" onClick={() => setToast('')} aria-label="关闭提示"><X size={16} /></button></div>}
   </div>
 }

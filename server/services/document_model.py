@@ -291,33 +291,69 @@ def _pdf_tables(page) -> list[dict]:
     return tables
 
 
-def _pdf_line(line: dict) -> dict:
-    sizes = [char["size"] for char in line["chars"]] or [0.0]
-    bold = sum(1 for char in line["chars"] if _is_bold(char.get("fontname", ""))) / max(1, len(line["chars"]))
-    return {**line, "text": collapse(line["text"]), "size": float(statistics.median(sizes)), "bold": bold}
+def _finish_line(chars: list[dict]) -> dict:
+    chars.sort(key=lambda char: char["x0"])
+    text, previous = "", None
+    for char in chars:
+        if previous is not None and char["x0"] - previous["x1"] > 2 and char["text"].strip() and previous["text"].strip():
+            text += " "
+        text += char["text"]
+        previous = char
+    visible = [char for char in chars if char["text"].strip()] or chars
+    return {
+        "text": collapse(text), "chars": chars,
+        "size": float(statistics.median(char["size"] for char in visible)),
+        "bold": sum(1 for char in visible if _is_bold(char.get("fontname", ""))) / len(visible),
+        "x0": visible[0]["x0"], "x1": visible[-1]["x1"],
+        "top": min(char["top"] for char in visible), "bottom": max(char["bottom"] for char in visible),
+    }
 
 
-def _order_lines(lines: list[dict], width: float) -> list[dict]:
-    """单栏按 (top, x0) 排序；检测到清晰的双栏版面时先左栏后右栏，跨栏的标题/表格按位置放在首尾。"""
-    by_position = sorted(lines, key=lambda line: (round(line["top"], 1), line["x0"]))
-    if len(lines) < 6 or width <= 0:
-        return by_position
-    middle = width / 2
-    left_ids = {id(line) for line in lines if line["x1"] <= middle + 3}
-    right_ids = {id(line) for line in lines if line["x0"] >= middle - 3}
-    left = [line for line in lines if id(line) in left_ids]
-    right = [line for line in lines if id(line) in right_ids]
-    spanning = [line for line in lines if id(line) not in left_ids and id(line) not in right_ids]
-    if len(left) < 3 or len(right) < 3 or len(spanning) > max(2, len(lines) // 5):
-        return by_position
-    top = min(line["top"] for line in left + right)
-    bottom = max(line["bottom"] for line in left + right)
-    above_ids = {id(line) for line in spanning if line["bottom"] <= top + 2}
-    below_ids = {id(line) for line in spanning if line["top"] >= bottom - 2}
-    above = sorted((line for line in spanning if id(line) in above_ids), key=lambda line: line["top"])
-    below = sorted((line for line in spanning if id(line) in below_ids), key=lambda line: line["top"])
-    inside = [line for line in spanning if id(line) not in above_ids and id(line) not in below_ids]
-    return above + sorted(left, key=lambda line: line["top"]) + inside + sorted(right, key=lambda line: line["top"]) + below
+def _cluster_lines(chars: list[dict], y_tolerance: float = 3.0) -> list[dict]:
+    """按纵向位置把字符聚成行：以行首字符的 top 为锚，漂移超过容差就另起一行。PDF 的空格本身是字符，要保留。"""
+    rows: list[list[dict]] = []
+    for char in sorted(chars, key=lambda item: (item["top"], item["x0"])):
+        if rows and abs(char["top"] - rows[-1][0]["top"]) <= y_tolerance:
+            rows[-1].append(char)
+        else:
+            rows.append([char])
+    return [line for line in (_finish_line(row) for row in rows) if line["text"]]
+
+
+def _inside_table(char: dict, tables: list[dict]) -> bool:
+    center_x, center_y = (char["x0"] + char["x1"]) / 2, (char["top"] + char["bottom"]) / 2
+    return any(x0 - 2 <= center_x <= x1 + 2 and top - 2 <= center_y <= bottom + 2 for x0, top, x1, bottom in (table["bbox"] for table in tables))
+
+
+def _detect_columns(chars: list[dict], width: float) -> tuple[float, float] | None:
+    """在中部寻找一条 12pt 宽的竖直带，其字符覆盖量远低于两侧 72pt 内的行数峰值，即为栏间沟；跨栏标题只贡献很少的字符。"""
+    chars = [char for char in chars if char["text"].strip()]
+    if len(chars) < 40 or width <= 0:
+        return None
+    step, half = 2.0, 3
+    bins = int(width / step) + 1
+    coverage = [0] * bins
+    for char in chars:
+        for index in range(max(0, int(char["x0"] / step)), min(bins - 1, int(char["x1"] / step)) + 1):
+            coverage[index] += 1
+    best: tuple[float, int] | None = None
+    for center in range(int(width * 0.3 / step), int(width * 0.7 / step) + 1):
+        left = max(coverage[max(0, center - half - 18):center - half] or [0])
+        right = max(coverage[center + half + 1:center + half + 19] or [0])
+        if min(left, right) < 4:
+            continue
+        ratio = max(coverage[center - half:center + half + 1]) / min(left, right)
+        if best is None or ratio < best[0]:
+            best = (ratio, center)
+    if best is None or best[0] > 0.3:
+        return None
+    split = best[1] * step
+    left_chars = [char for char in chars if char["x1"] <= split + 1]
+    right_chars = [char for char in chars if char["x0"] >= split - 1]
+    if len(left_chars) < 0.25 * len(chars) or len(right_chars) < 0.25 * len(chars):
+        return None
+    overlap = min(max(c["bottom"] for c in left_chars), max(c["bottom"] for c in right_chars)) - max(min(c["top"] for c in left_chars), min(c["top"] for c in right_chars))
+    return (split - 0.5, split + 0.5) if overlap > 0 else None
 
 
 def _line_starts_atomic(text: str) -> bool:
@@ -356,34 +392,63 @@ def _pdf_groups(lines: list[dict], body_size: float) -> list[dict]:
     return groups
 
 
-def _pdf_page(number: int, width: float, height: float, images: int, lines: list[dict], tables: list[dict]) -> dict:
-    ordered = _order_lines([_pdf_line(line) for line in lines], width)
-    heights = [line["bottom"] - line["top"] for line in ordered] or [10.0]
-    body_size = statistics.median(heights)
-    free = [line for line in ordered if _table_index(line, tables) < 0]
-    groups = _pdf_groups(free, body_size)
+def _by_top(items: list[dict]) -> list[dict]:
+    return sorted(items, key=lambda item: (round(item["top"], 1), item["x0"] if "x0" in item else item["bbox"][0]))
+
+
+def _bottom(item: dict) -> float:
+    return item["bottom"] if item["type"] == "line" else item["bbox"][3]
+
+
+def _pdf_page(number: int, width: float, height: float, images: int, chars: list[dict], tables: list[dict]) -> dict:
+    """从字符重建行与阅读顺序。pdfplumber 自带的行只按纵向聚类，会把双栏同一基线的文字拼成一行。"""
+    flowing = [char for char in chars if char.get("upright", True) and not _inside_table(char, tables)]
+    columns = _detect_columns(flowing, width)
+    if columns:
+        low, high = columns
+        # 跨栏要按整行判断：先找出跨越分割线的字符所在的行，这些行整体作为跨栏内容，不能被拆成两半。
+        crossing_tops = [char["top"] for char in flowing if char["text"].strip() and char["x0"] < high and char["x1"] > low]
+        spanning_rows = []
+        for top in sorted(crossing_tops):
+            if not spanning_rows or top - spanning_rows[-1] > 3:
+                spanning_rows.append(top)
+        spanning = [char for char in flowing if any(abs(char["top"] - top) <= 3 for top in spanning_rows)]
+        spanning_ids = {id(char) for char in spanning}
+        left = [char for char in flowing if char["x1"] <= low + 1 and id(char) not in spanning_ids]
+        right = [char for char in flowing if char["x0"] >= high - 1 and id(char) not in spanning_ids]
+        left_tables = [table for table in tables if table["bbox"][2] <= low + 0.5]
+        right_tables = [table for table in tables if table["bbox"][0] >= high - 0.5 and table not in left_tables]
+        spanning_tables = [table for table in tables if table not in left_tables and table not in right_tables]
+        left_sequence = _by_top(_items(left) + _items(None, left_tables))
+        right_sequence = _by_top(_items(right) + _items(None, right_tables))
+        span = _by_top(_items(spanning) + _items(None, spanning_tables))
+        top = min(item["top"] for item in left_sequence + right_sequence)
+        bottom = max(_bottom(item) for item in left_sequence + right_sequence)
+        above_ids = {id(item) for item in span if _bottom(item) <= top + 2}
+        below_ids = {id(item) for item in span if item["top"] >= bottom - 2}
+        ordered = [item for item in span if id(item) in above_ids] + left_sequence + [item for item in span if id(item) not in above_ids and id(item) not in below_ids] + right_sequence + [item for item in span if id(item) in below_ids]
+    else:
+        ordered = _by_top(_items(flowing) + _items(None, tables))
+    line_items = [item for item in ordered if item["type"] == "line"]
+    body_size = statistics.median([item["bottom"] - item["top"] for item in line_items] or [10.0])
+    groups = _pdf_groups(line_items, body_size)
     group_of = {id(line): index for index, group in enumerate(groups) for line in group["lines"]}
     elements, seen_groups, seen_tables = [], set(), set()
-    for line in ordered:
-        table_index = _table_index(line, tables)
-        if table_index >= 0:
-            if table_index not in seen_tables:
-                seen_tables.add(table_index)
-                elements.append({"type": "table", **tables[table_index]})
-        elif group_of[id(line)] not in seen_groups:
-            seen_groups.add(group_of[id(line)])
-            elements.append({"type": "group", **groups[group_of[id(line)]]})
+    for item in ordered:
+        if item["type"] == "table":
+            if item["bbox"] not in seen_tables:
+                seen_tables.add(item["bbox"])
+                elements.append({"type": "table", "bbox": item["bbox"], "rows": item["rows"], "n_rows": item["n_rows"], "n_cols": item["n_cols"]})
+        elif group_of[id(item)] not in seen_groups:
+            seen_groups.add(group_of[id(item)])
+            elements.append({"type": "group", **groups[group_of[id(item)]]})
     return {"number": number, "width": width, "height": height, "images": images, "elements": elements}
 
 
-def _table_index(line: dict, tables: list[dict]) -> int:
-    center_x = (line["x0"] + line["x1"]) / 2
-    center_y = (line["top"] + line["bottom"]) / 2
-    for index, table in enumerate(tables):
-        x0, top, x1, bottom = table["bbox"]
-        if x0 - 2 <= center_x <= x1 + 2 and top - 2 <= center_y <= bottom + 2:
-            return index
-    return -1
+def _items(lines: list[dict] | None, tables: list[dict] | None = None) -> list[dict]:
+    if lines is not None:
+        return [{"type": "line", **line} for line in _cluster_lines(lines)]
+    return [{"type": "table", **table, "top": table["bbox"][1]} for table in tables or []]
 
 
 def _header_footer_key(text: str) -> str:
@@ -410,8 +475,7 @@ def _build_pdf(payload: bytes, builder: _Blocks, warnings: list[str]) -> list[Pa
                     records.append({"number": number, "width": width, "height": height, "ocr_text": " ".join(collapse(item["text"]) for item in (page.extract_text_lines() or []))})
                     continue
                 try:
-                    lines = page.extract_text_lines(strip=True, return_chars=True)
-                    record = _pdf_page(number, width, height, images, lines, _pdf_tables(page))
+                    record = _pdf_page(number, width, height, images, page.chars, _pdf_tables(page))
                 except Exception as exc:
                     warnings.append(f"第 {number} 页解析失败（{type(exc).__name__}），该页未生成文本块")
                     pages.append(Page(number, width, height, has_text=False, needs_ocr=True, image_count=images))

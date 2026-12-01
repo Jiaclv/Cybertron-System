@@ -14,6 +14,8 @@ const require = createRequire(path.join(appRoot, 'package.json'))
 const { chromium } = require('playwright')
 const python = path.join(root, '.venv', 'Scripts', 'python.exe')
 const database = path.join(output, 'browser-test.db')
+// 每次都用全新数据库：上一轮的评审结果会让"未判断时禁止批准"之类的断言失真。
+for (const stale of [database, `${database}-wal`, `${database}-shm`]) await fs.rm(stale, { force: true })
 const server = spawn(python, ['-m', 'uvicorn', 'server.main:app', '--host', '127.0.0.1', '--port', '7100'], {
   cwd: root,
   env: { ...process.env, CYBERTRON_DB_PATH: database, CYBERTRON_EMBEDDING_PROVIDER: 'local' },
@@ -83,11 +85,31 @@ try {
   await drawer.getByRole('button', { name: '保存评审' }).click()
   await page.getByText('已保存，修订版本 2', { exact: false }).waitFor()
   await page.screenshot({ path: path.join(output, 'requirement-review.png'), fullPage: true })
-  await drawer.getByRole('button', { name: '查看来源文档' }).click()
+  // Reviewer navigation: the drawer steps to the next requirement without closing.
+  const firstId = await drawer.locator('h2').innerText()
+  await drawer.getByRole('button', { name: '下一条' }).click()
+  await page.getByRole('dialog', { name: /需求 REQ-/ }).locator('h2').waitFor()
+  const secondId = await page.getByRole('dialog', { name: /需求 REQ-/ }).locator('h2').innerText()
+  assert.notEqual(firstId, secondId, 'next button did not move to another requirement')
+  // Locating the source highlights the exact block inside the document viewer.
+  await page.getByRole('dialog', { name: /需求 REQ-/ }).getByRole('button', { name: '在原文中定位' }).click()
   await page.getByRole('dialog', { name: '文档解析详情' }).waitFor()
+  await page.locator('.source-block.focused').waitFor()
+  assert.match(await page.locator('.source-block.focused').innerText(), /\S/, 'focused block is empty')
+  await page.getByLabel('显示块编号').check()
+  assert.ok((await page.locator('.source-block code').count()) > 0, 'block ids were not shown')
+  await page.screenshot({ path: path.join(output, 'source-highlight.png'), fullPage: true })
   await page.keyboard.press('Escape')
   await page.getByRole('dialog', { name: '文档解析详情' }).waitFor({ state: 'hidden' })
   await page.getByRole('button', { name: '需求评审', exact: true }).click()
+  // Source filter narrows the matrix to LLM-sourced or rule-sourced rows only.
+  await page.getByLabel('抽取来源').selectOption('rules')
+  assert.ok((await page.locator('.requirement-table tbody tr').count()) > 0)
+  await page.getByLabel('抽取来源').selectOption('llm')
+  if (await page.locator('.requirement-table tbody tr').count() > 0) {
+    assert.equal(await page.locator('.source-tag.rules').count(), 0, 'rule-sourced rows leaked into the LLM filter')
+  }
+  await page.getByLabel('抽取来源').selectOption('')
   const downloadEvent = page.waitForEvent('download')
   await page.getByRole('link', { name: '导出 CSV' }).click()
   const download = await downloadEvent

@@ -199,10 +199,12 @@ def delete_document(document_id: str) -> dict:
 
 
 @app.get("/api/requirements")
-def requirements(query: str = "", status: str = "", discipline: str = "", needs_review: str = "") -> dict:
+def requirements(query: str = "", status: str = "", discipline: str = "", needs_review: str = "", source: str = "") -> dict:
     only_flagged = None if needs_review in ("", "all") else needs_review in ("1", "true")
+    if source and source not in ("llm", "rules"):
+        raise HTTPException(400, "source 只能是 llm 或 rules")
     with connect() as conn:
-        items = list_requirements(conn, query=query, status=status, discipline=discipline, needs_review=only_flagged)
+        items = list_requirements(conn, query=query, status=status, discipline=discipline, needs_review=only_flagged, source=source)
     return {"items": items, "total": len(items)}
 
 
@@ -221,7 +223,8 @@ def requirement_detail(requirement_id: str) -> dict:
 @app.patch("/api/requirements/{requirement_id}")
 def update_requirement(requirement_id: str, patch: RequirementPatch) -> dict:
     changes = patch.model_dump(exclude_unset=True)
-    if not changes:
+    clear_review = bool(changes.pop("clear_review", False))
+    if not changes and not clear_review:
         raise HTTPException(400, "没有需要保存的修改")
     if changes.get("workflow_state") == "approved":
         with connect() as conn:
@@ -230,12 +233,20 @@ def update_requirement(requirement_id: str, patch: RequirementPatch) -> dict:
         if effective_status == "unknown":
             raise HTTPException(400, "请先确认符合性状态；证据不足的需求不能直接批准")
     with transaction() as conn:
-        if not get_requirement(conn, requirement_id):
+        current = get_requirement(conn, requirement_id)
+        if not current:
             raise HTTPException(404, "需求不存在")
+        # 任何一次人工保存都意味着复核已经发生：顺手清掉"需复核"标记，并把原因留在审计里。
+        cleared = current["review_reason"] if current["needs_review"] else None
+        if cleared is not None:
+            changes["needs_review"] = 0
         assignments = ", ".join(f"{key} = ?" for key in changes)
         params = list(changes.values()) + [now(), requirement_id]
         conn.execute(f"UPDATE requirements SET {assignments}, revision = revision + 1, updated_at = ? WHERE id = ?", params)
-        conn.execute("INSERT INTO audit_events(requirement_id, action, detail, created_at) VALUES(?,'requirement_updated',?,?)", (requirement_id, json.dumps(changes, ensure_ascii=False), now()))
+        detail = {key: value for key, value in changes.items() if key != "needs_review"}
+        if cleared is not None:
+            detail["cleared_review"] = cleared
+        conn.execute("INSERT INTO audit_events(requirement_id, action, detail, created_at) VALUES(?,'requirement_updated',?,?)", (requirement_id, json.dumps(detail, ensure_ascii=False), now()))
         item = get_requirement(conn, requirement_id)
     return {"requirement": item}
 

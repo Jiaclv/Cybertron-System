@@ -14,6 +14,7 @@ class RequirementPatch(BaseModel):
     workflow_state: WorkflowState | None = None
     owner: str | None = Field(default=None, max_length=80)
     review_note: str | None = Field(default=None, max_length=2000)
+    clear_review: bool | None = None
 
 
 class SearchRequest(BaseModel):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import uuid
 
 import pytest
@@ -195,17 +196,17 @@ def client(tmp_path, monkeypatch):
         yield test_client
 
 
-def test_extract_endpoint_reruns_with_llm_and_exposes_rejections(client, monkeypatch):
-    def api_script(user: str) -> dict:
-        blocks = unit_blocks(user)
-        requirements = []
-        for block_id, info in blocks.items():
-            if info["text"].startswith("投标人应提供型式试验报告"):
-                requirements.append(requirement(block_id, "投标人应提供型式试验报告。"))
-            if info["text"].startswith("额定容量"):
-                requirements.append(requirement(block_id, "额定容量：240 MVA"))
-        return {"verdicts": verdicts_for(user), "requirements": requirements}
+def api_script(user: str) -> dict:
+    requirements = []
+    for block_id, info in unit_blocks(user).items():
+        if info["text"].startswith("投标人应提供型式试验报告"):
+            requirements.append(requirement(block_id, "投标人应提供型式试验报告。"))
+        if info["text"].startswith("额定容量"):
+            requirements.append(requirement(block_id, "额定容量：240 MVA"))
+    return {"verdicts": verdicts_for(user), "requirements": requirements}
 
+
+def test_extract_endpoint_reruns_with_llm_and_exposes_rejections(client, monkeypatch):
     document = client.post("/api/documents", files={"file": ("spec.txt", "投标人应提供型式试验报告。卖方应提供备品备件清单。\n质保期不得低于 24 个月。\n额定容量：240 MVA\n".encode("utf-8"), "text/plain")}).json()
     assert document["run"]["mode"] == "rules" and document["requirement_count"] == 3
     monkeypatch.setattr(main_module, "get_llm", lambda: FakeLLM(api_script))
@@ -224,3 +225,40 @@ def test_extract_endpoint_reruns_with_llm_and_exposes_rejections(client, monkeyp
     verdict_items = client.get(f"/api/runs/{runs[0]['id']}").json()["verdict_items"]
     assert verdict_items and {item["verdict"] for item in verdict_items} == {"requirement"}
     assert client.post("/api/documents/nope/extract", json={"mode": "hybrid"}).status_code == 404
+    assert client.get("/api/runs/nope").status_code == 404
+
+
+def test_review_flag_is_cleared_by_saving_or_explicitly_and_source_filter_works(client, monkeypatch):
+    document = client.post("/api/documents", files={"file": ("spec.txt", "投标人应提供型式试验报告。卖方应提供备品备件清单。\n质保期不得低于 24 个月。\n额定容量：240 MVA\n".encode("utf-8"), "text/plain")}).json()
+    monkeypatch.setattr(main_module, "get_llm", lambda: FakeLLM(api_script))
+    client.post(f"/api/documents/{document['id']}/extract", json={"mode": "hybrid"})
+    flagged = client.get("/api/requirements", params={"needs_review": "true"}).json()["items"]
+    assert {item["original_text"] for item in flagged} == {"卖方应提供备品备件清单。", "质保期不得低于 24 个月。"}
+    assert {item["source"] for item in client.get("/api/requirements", params={"source": "llm"}).json()["items"]} == {"llm"}
+    assert client.get("/api/requirements", params={"source": "magic"}).status_code == 400
+    spare, reviewed = flagged[0], flagged[1]
+    assert client.patch(f"/api/requirements/{spare['id']}", json={}).status_code == 400
+    cleared = client.patch(f"/api/requirements/{spare['id']}", json={"clear_review": True}).json()["requirement"]
+    assert cleared["needs_review"] is False and cleared["revision"] == spare["revision"] + 1 and cleared["compliance_status"] == "unknown"
+    saved = client.patch(f"/api/requirements/{reviewed['id']}", json={"compliance_status": "met", "workflow_state": "approved", "review_note": "已确认"}).json()["requirement"]
+    assert saved["needs_review"] is False and saved["compliance_status"] == "met"
+    assert client.get("/api/requirements", params={"needs_review": "true"}).json()["items"] == []
+    audit = json.loads(client.get(f"/api/requirements/{spare['id']}").json()["audits"][0]["detail"])
+    assert audit == {"cleared_review": "规则命中但 LLM 未抽取，请复核是否漏抽"}
+    assert client.delete(f"/api/documents/{document['id']}").json()["deleted"] is True
+    with connect() as conn:
+        remaining = {table: conn.execute(f"SELECT COUNT(*) FROM {table} WHERE document_id = ?", (document["id"],)).fetchone()[0] for table in ("requirements", "document_blocks", "extraction_runs", "requirement_suggestions")}
+        remaining["block_verdicts"] = conn.execute("SELECT COUNT(*) FROM block_verdicts WHERE run_id NOT IN (SELECT id FROM extraction_runs)").fetchone()[0]
+    assert set(remaining.values()) == {0}
+
+
+def test_extract_endpoint_refuses_documents_parsed_before_blocks_existed(client, monkeypatch):
+    monkeypatch.setattr(main_module, "get_llm", lambda: None)
+    legacy = str(uuid.uuid4())
+    with transaction() as conn:
+        conn.execute(
+            "INSERT INTO documents(id, name, extension, size, sha256, status, page_count, requirement_count, created_at, content_json, stored_path, embedding_model) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (legacy, "legacy.txt", ".txt", 1, "legacy-hash", "ready", 1, 0, now(), "[]", "", ""),
+        )
+    response = client.post(f"/api/documents/{legacy}/extract", json={"mode": "rules"})
+    assert response.status_code == 409 and "重新上传" in response.json()["detail"]

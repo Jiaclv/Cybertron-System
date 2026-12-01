@@ -238,6 +238,7 @@ def list_requirements(
     status: str = "",
     discipline: str = "",
     needs_review: bool | None = None,
+    source: str = "",
 ) -> list[dict]:
     clauses: list[str] = []
     params: list = []
@@ -253,6 +254,9 @@ def list_requirements(
     if needs_review is not None:
         clauses.append("r.needs_review = ?")
         params.append(int(needs_review))
+    if source:
+        clauses.append("r.source = ?")
+        params.append(source)
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
     rows = conn.execute(
         REQUIREMENT_SELECT + where + " ORDER BY r.needs_review DESC, r.mandatory DESC, r.updated_at DESC", params

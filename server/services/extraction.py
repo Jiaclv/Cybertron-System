@@ -12,8 +12,8 @@ from .document_model import Block
 
 RULES_VERSION = "rules-v2"
 
-# 排除"供应/应用/响应/相应/适应"等常见误命中后的"应"。
-YING = re.compile(r"(?<![供应适相反对效照匹呼])应(?![用答响当变给急交])")
+# 排除"供应/应用/响应/感应/应力/应变/应急"等常见误命中后的"应"；"应当/应该/应能/应给出"仍视为强制表达。
+YING = re.compile(r"(?<![供适相对效照响呼感热内顺接])应(?![用答变急酬许允战考征聘景运接力付])")
 TRIGGERS_CN = ("必须", "须", "不得", "严禁", "需要", "不低于", "不超过", "至少", "满足", "符合", "支持", "提供", "具备", "遵循", "按照", "禁止", "不应", "不允许", "宜")
 TRIGGERS_EN = re.compile(
     r"\b(?:shall|must|should|is\s+required|are\s+required|required\s+to|required|in\s+accordance\s+with|compl(?:y|ies|iance)\s+with|not\s+exceed|not\s+be\s+less\s+than|not\s+be\s+greater\s+than|at\s+least|no\s+more\s+than|be\s+provided|will\s+be)\b",

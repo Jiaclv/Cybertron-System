@@ -164,6 +164,54 @@ def test_utf16_text_and_docx_expansion_guard(monkeypatch):
         _parse("fake.docx", b"not a zip")
 
 
+def test_pdf_two_column_reading_order_puts_title_first_and_spanning_footer_last():
+    lines = [("Summary", 72, 740, 14, True)]
+    lines += [(f"Left line {index} of the column with text", 60, 700 - index * 30, 10, False) for index in range(6)]
+    lines += [(f"Right line {index} of the column with text", 270, 700 - index * 30, 10, False) for index in range(6)]
+    lines.append(("End of document, this line spans across both columns of the page", 72, 100, 9, False))
+    model = _parse("two.pdf", make_pdf([{"lines": lines}]))
+    texts = [block.text for block in model.blocks]
+    positions = [texts.index(f"Left line {index} of the column with text") for index in range(6)] + [texts.index(f"Right line {index} of the column with text") for index in range(6)]
+    assert positions == sorted(positions)
+    assert texts[0] == "Summary" and texts[-1].startswith("End of document") and positions[5] < positions[6]
+    assert not any("Left line" in text and "Right line" in text for text in texts)
+
+
+def test_single_column_page_is_not_split_into_columns():
+    lines = [("Scope", 72, 740, 14, True)] + [("The transformer shall comply with all requirements of this specification clause.", 72, 700 - index * 16, 10, False) for index in range(12)]
+    texts = [block.text for block in _parse("single.pdf", make_pdf([{"lines": lines}])).blocks]
+    assert all("clause." in text or text == "Scope" for text in texts) and texts[0] == "Scope"
+
+
+def test_docx_merged_cells_do_not_duplicate_text():
+    from docx import Document
+
+    document = Document()
+    table = document.add_table(rows=2, cols=3)
+    table.cell(0, 0).text, table.cell(0, 2).text = "Parameter", "Value"
+    table.cell(1, 0).text, table.cell(1, 1).text, table.cell(1, 2).text = "Rated", "capacity", "240 MVA"
+    table.cell(0, 0).merge(table.cell(0, 1))
+    rows = next(block for block in _parse("merged.docx", _save(document)).blocks if block.kind == "table").table["rows"]
+    assert rows[0][0] == "Parameter" and rows[0][1] == "" and rows[0][2] == "Value"
+
+
+def test_size_limit_unsupported_type_and_empty_pdf_are_rejected_explicitly():
+    from server.services.document_model import MAX_FILE_SIZE
+
+    with pytest.raises(ValueError, match="12 MB"):
+        _parse("big.txt", b"x" * (MAX_FILE_SIZE + 1))
+    with pytest.raises(ValueError, match="当前支持"):
+        _parse("sheet.xlsx", b"PK")
+    with pytest.raises(ValueError, match="文本层"):
+        _parse("empty.pdf", make_pdf([]))
+
+
+def _save(document) -> bytes:
+    buffer = BytesIO()
+    document.save(buffer)
+    return buffer.getvalue()
+
+
 def test_pdf_without_text_layer_is_flagged_not_faked():
     with pytest.raises(ValueError, match="文本层"):
         _parse("scan.pdf", make_pdf([{"lines": []}]))

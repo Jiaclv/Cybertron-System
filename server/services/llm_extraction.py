@@ -12,7 +12,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..llm.base import LLMError, LLMProvider
 from ..taxonomy import CATEGORIES, DISCIPLINES, RISK_LEVELS, RISK_TYPES, taxonomy_for_prompt
@@ -42,6 +42,15 @@ class RawRequirement(BaseModel):
     risk_type: str
     risk_reason: str = ""
     confidence: float = Field(default=0, ge=0, le=1)
+
+    @field_validator("block_ids", mode="before")
+    @classmethod
+    def _strip_ids(cls, value):
+        # 模型常在 ID 前后带空白或空串；去掉这些不算放水，真正的校验在门 A。
+        if isinstance(value, list):
+            cleaned = [item.strip() for item in value if isinstance(item, str) and item.strip()]
+            return list(dict.fromkeys(cleaned)) or value
+        return value
 
 
 class UnitExtraction(BaseModel):
@@ -79,8 +88,16 @@ def quote_in_source(quote: str, source: str) -> bool:
     return True
 
 
+def _canonical_number(token: str) -> str:
+    """10.50 与 10.5、1,000 与 1000 是同一个数，写法差异不应导致误拒。"""
+    try:
+        return f"{float(token.replace(',', '')):.10g}"
+    except ValueError:
+        return token
+
+
 def numbers_in(text: str) -> set[str]:
-    return {match.group(0).replace(",", "") for match in _NUMBER.finditer(unicodedata.normalize("NFKC", text))}
+    return {_canonical_number(match.group(0)) for match in _NUMBER.finditer(unicodedata.normalize("NFKC", text))}
 
 
 def gate_a(raw: RawRequirement, unit_blocks: list[Block], context: str) -> list[str]:
@@ -90,7 +107,9 @@ def gate_a(raw: RawRequirement, unit_blocks: list[Block], context: str) -> list[
     if unknown:
         return [f"unknown_block_id: {', '.join(unknown)}"]
     errors: list[str] = []
-    source = "\n".join(by_id[block_id].text for block_id in raw.block_ids)
+    # 模型列出块 ID 的顺序不一定等于文档顺序，拼接时按块序号排。
+    cited = sorted((by_id[block_id] for block_id in dict.fromkeys(raw.block_ids)), key=lambda block: block.index)
+    source = "\n".join(block.text for block in cited)
     wider = source + "\n" + context
     quote_key = normalize_for_match(raw.quote)
     # 过短的引文（如只有"应"）能被任何原文包含，起不到证据作用。

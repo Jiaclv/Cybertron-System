@@ -26,6 +26,8 @@ export function formatAuditDetail(action: string, detail: string) {
   try {
     const changes = JSON.parse(detail) as Record<string, string>
     const labels: Record<string, string> = { compliance_status: '符合性', workflow_state: '工作流', owner: '负责人', review_note: '评审意见' }
-    return Object.entries(changes).map(([key, value]) => `${labels[key] || key}：${statusLabels[value] || value}`).join(' · ')
+    const parts = Object.entries(changes).filter(([key]) => key !== 'cleared_review').map(([key, value]) => `${labels[key] || key}：${statusLabels[value] || value}`)
+    if ('cleared_review' in changes) parts.push('已复核，清除标记')
+    return parts.join(' · ')
   } catch { return detail }
 }

@@ -45,6 +45,18 @@ def test_gate_a_blocks_every_kind_of_fabricated_evidence():
     assert gate_a(_raw(block_ids=["blk0002"], quote="质保期为……个月。"), blocks, "") == []
 
 
+def test_block_order_number_formats_and_id_whitespace_do_not_cause_false_rejections():
+    blocks = _blocks(A, B)
+    reversed_order = _raw(block_ids=["blk0002", "blk0001"], quote="例行试验报告。质保期为投运之日起 24 个月。")
+    assert gate_a(reversed_order, blocks, "") == [] and reversed_order.block_ids == ["blk0002", "blk0001"]
+    padded = _raw(block_ids=[" blk0001 ", "blk0001", ""], quote=A)
+    assert gate_a(padded, blocks, "") == [] and padded.block_ids == ["blk0001"]
+    assert gate_a(_raw(quote=A, requirement_text="投标人应提供完整的型式试验报告和例行试验报告，共 1,000 页。"), blocks, "") == ["number_not_in_source: 1000"]
+    loss = [Block("blk0003", 3, 2, "paragraph", "空载损耗：10.50 kW，1,000 台")]
+    assert gate_a(_raw(block_ids=["blk0003"], quote="空载损耗：10.50 kW", requirement_text="空载损耗不超过 10.5 kW。"), loss, "") == []
+    assert gate_a(_raw(block_ids=["blk0003"], quote="空载损耗：10.50 kW", requirement_text="空载损耗不超过 10.51 kW。"), loss, "") == ["number_not_in_source: 10.51"]
+
+
 def test_gate_b_rejects_labels_outside_taxonomy_and_missing_reasons():
     assert gate_b(_raw()) == []
     assert gate_b(_raw(category="消防")) == ["category_not_in_taxonomy: 消防"]
