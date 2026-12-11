@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { ChevronLeft, ChevronRight, Download, Filter, Search, TriangleAlert } from 'lucide-react'
+import { Ban, ChevronLeft, ChevronRight, Download, Filter, Search, TriangleAlert } from 'lucide-react'
 import type { Requirement } from '../types'
 import { shortId } from '../lib/format'
 import { filterRequirements, paginate, type RequirementFilters } from '../lib/requirementsFilter'
@@ -10,13 +10,15 @@ interface Props {
   onSelect: (item: Requirement) => void
 }
 
-const EMPTY_FILTERS: RequirementFilters = { query: '', status: '', discipline: '', source: '', onlyFlagged: false }
+// 已驳回的候选默认不列出来：驳回是评审员已经作出的决定，要在矩阵里看它们得勾"显示已驳回"。
+const EMPTY_FILTERS: RequirementFilters = { query: '', status: '', discipline: '', source: '', onlyFlagged: false, includeRejected: false }
 
 export function Requirements({ items, onSelect }: Props) {
   const [filters, setFilters] = useState<RequirementFilters>(EMPTY_FILTERS)
   const [page, setPage] = useState(1)
   const disciplines = useMemo(() => [...new Set(items.map(item => item.discipline))], [items])
   const flagged = items.filter(item => item.needs_review).length
+  const rejected = items.filter(item => item.workflow_state === 'rejected').length
   const llmCount = items.filter(item => item.source === 'llm').length
   const filtered = useMemo(() => filterRequirements(items, filters), [items, filters])
   const shown = useMemo(() => paginate(filtered, page), [filtered, page])
@@ -30,6 +32,7 @@ export function Requirements({ items, onSelect }: Props) {
       <label className="select-field"><span className="sr-only">专业</span><select value={filters.discipline} onChange={event => update({ discipline: event.target.value })}><option value="">全部专业</option>{disciplines.map(value => <option key={value}>{value}</option>)}</select></label>
       <label className="select-field"><span className="sr-only">抽取来源</span><select value={filters.source} onChange={event => update({ source: event.target.value as RequirementFilters['source'] })}><option value="">全部来源</option><option value="llm">LLM 建议（{llmCount}）</option><option value="rules">规则通道（{items.length - llmCount}）</option></select></label>
       <label className="checkbox-field"><input type="checkbox" checked={filters.onlyFlagged} onChange={event => update({ onlyFlagged: event.target.checked })} /><TriangleAlert size={14} /> 仅看需复核 <span className="count-label">{flagged}</span></label>
+      <label className="checkbox-field"><input type="checkbox" checked={Boolean(filters.includeRejected)} onChange={event => update({ includeRejected: event.target.checked })} /><Ban size={14} /> 显示已驳回 <span className="count-label">{rejected}</span></label>
       <span className="filter-count">{filtered.length} / {items.length} 条</span>
     </div>
     <section className="requirement-table-wrap">
@@ -39,7 +42,7 @@ export function Requirements({ items, onSelect }: Props) {
           const restated = item.normalized_text && item.normalized_text !== item.original_text
           return <tr key={item.id} className={item.needs_review ? 'row-flagged' : undefined}>
             <td><button className="requirement-cell" onClick={() => onSelect(item)}>
-              <span className="requirement-id">REQ-{shortId(item.id)} {item.mandatory && <b>强制</b>}<span className={`source-tag ${item.source}`}>{item.source === 'llm' ? 'LLM' : '规则'}</span>{item.needs_review && <span className="review-tag">需复核</span>}</span>
+              <span className="requirement-id">REQ-{shortId(item.id)} {item.mandatory && <b>强制</b>}<span className={`source-tag ${item.source}`}>{item.source === 'llm' ? 'LLM' : '规则'}</span>{item.needs_review && <span className="review-tag">需复核</span>}{item.human_edited && <span className="edited-tag">已人工修改</span>}</span>
               <strong>{restated ? item.normalized_text : item.original_text}</strong>
               {restated && <small>原文：{item.original_text}</small>}
               <small>{item.document_name} · {item.source_locator}{item.model ? ` · ${item.model}` : ''}</small>

@@ -1,6 +1,6 @@
 import { ArrowRight, CheckCircle2, CircleAlert, FileUp, GitBranch, ListChecks, ShieldAlert } from 'lucide-react'
 import type { DashboardData, Requirement, ViewKey } from '../types'
-import { formatAuditDetail, formatTime } from '../lib/format'
+import { auditActionName, formatAuditDetail, formatTime, isAuditWarning } from '../lib/format'
 import { PageTitle, RiskBadge } from './Ui'
 
 interface Props {
@@ -60,7 +60,7 @@ export function Dashboard({ data, highRisk, onNavigate, onSelectRequirement }: P
     <section className="pipeline-section">
       <div className="panel-heading"><div><span className="section-kicker">CONTROLLED PIPELINE</span><h2>可重放的处理链</h2></div><span className="quiet-label">事实、建议与审批分离</span></div>
       <div className="pipeline">
-        {[['文档解析', 'BLOCK ID + 坐标'], ['LLM + 规则抽取', '逐块判定'], ['校验门 A/B', '引文 · 数值 · 标签'], ['人工评审', '模块已启用'], ['Polarion', '连接器待接入']].map(([label, hint], index) => <div className="pipeline-node" key={label}>
+        {[['文档解析', 'BLOCK ID + 坐标'], ['LLM + 规则抽取', '逐块判定'], ['校验门 A/B/C', '引文 · 数值 · 参数与标准 · 标签 · 证据 ID'], ['人工评审', '模块已启用'], ['Polarion', '连接器待接入']].map(([label, hint], index) => <div className="pipeline-node" key={label}>
           <span>{index + 1}</span><div><strong>{label}</strong><small>{hint}</small></div>
           {index < 4 && <GitBranch size={16} aria-hidden="true" />}
         </div>)}
@@ -71,8 +71,8 @@ export function Dashboard({ data, highRisk, onNavigate, onSelectRequirement }: P
       <div className="panel-heading"><div><span className="section-kicker">AUDIT TRAIL</span><h2>最近活动</h2></div></div>
       <div className="activity-list">
         {data.audits.map(event => <div className="activity-row" key={event.id}>
-          <span className={`activity-icon ${event.action === 'requirement_updated' ? 'updated' : ''}`}><ListChecks size={15} /></span>
-          <div><strong>{event.action === 'document_ingested' ? '文档完成结构化' : event.action === 'document_deleted' ? '文档已删除' : event.action === 'embedding_reindexed' ? '向量索引已重建' : event.action === 'extraction_run' ? '抽取运行' : '需求评审已更新'}</strong><p>{formatAuditDetail(event.action, event.detail)}</p></div>
+          <span className={`activity-icon ${isAuditWarning(event.action) ? 'updated' : ''}`}><ListChecks size={15} /></span>
+          <div><strong>{auditActionName(event.action)}</strong><p>{formatAuditDetail(event.action, event.detail)}</p></div>
           <time>{formatTime(event.created_at)}</time>
         </div>)}
       </div>

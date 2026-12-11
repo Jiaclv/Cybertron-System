@@ -7,7 +7,15 @@ from pydantic import BaseModel
 
 
 class LLMError(Exception):
-    """模型调用失败：网络、服务端、输出被截断或无法解析为约定结构。"""
+    """模型调用失败：网络、服务端、输出被截断或无法解析为约定结构。
+
+    prompt_tokens / completion_tokens 是失败之前服务端已经报告过的用量：失败的调用同样可能计费，要照实带给调用方记账。
+    """
+
+    def __init__(self, message: str = "", prompt_tokens: int = 0, completion_tokens: int = 0) -> None:
+        super().__init__(message)
+        self.prompt_tokens = prompt_tokens
+        self.completion_tokens = completion_tokens
 
 
 class LLMTransientError(LLMError):

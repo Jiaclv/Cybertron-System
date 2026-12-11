@@ -6,6 +6,8 @@ export interface RequirementFilters {
   discipline: string
   source: '' | RequirementSource
   onlyFlagged: boolean
+  /** 默认不显示已驳回的候选；勾选之后才列出来。 */
+  includeRejected?: boolean
 }
 
 export const PAGE_SIZE = 50
@@ -20,7 +22,13 @@ export function filterRequirements(items: Requirement[], filters: RequirementFil
       && (!filters.discipline || item.discipline === filters.discipline)
       && (!filters.source || item.source === filters.source)
       && (!filters.onlyFlagged || item.needs_review)
+      && (filters.includeRejected || item.workflow_state !== 'rejected')
   })
+}
+
+/** 总览"优先复核"的队列：高风险且没有被驳回的需求。驳回是人的明确决定，被驳回的候选不再催促复核。 */
+export function reviewQueue(items: Requirement[]): Requirement[] {
+  return items.filter(item => item.risk === 'high' && item.workflow_state !== 'rejected')
 }
 
 export interface Page<T> {

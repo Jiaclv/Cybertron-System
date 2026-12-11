@@ -8,13 +8,31 @@ from .local import LocalHashEmbedding
 from .openai_compatible import OpenAICompatibleEmbedding
 
 ROOT = Path(__file__).resolve().parents[2]
+ENV_FILE_VARIABLE = "CYBERTRON_ENV_FILE"
 _provider: EmbeddingProvider | None = None
 _signature: tuple[str, ...] | None = None
 
 
+def env_file() -> Path | None:
+    """当前生效的配置文件，None 表示不加载任何配置。
+
+    CYBERTRON_ENV_FILE 显式指定时只认这一个文件：指向不存在的文件或留空都不加载，也不会退回去读项目根目录的 .env。
+    """
+    override = os.environ.get(ENV_FILE_VARIABLE)
+    if override is not None:
+        override = override.strip()
+        return Path(override) if override else None
+    return ROOT / ".env"
+
+
 def load_env_file() -> None:
-    path = ROOT / ".env"
-    if not path.exists():
+    """把配置文件读进环境变量；已存在的环境变量优先，不会被文件里的值覆盖。"""
+    path = env_file()
+    try:
+        # 用 is_file 而不是 exists：空路径和目录在 Windows 上都"存在"，读它们只会在启动时抛异常。
+        if path is None or not path.is_file():
+            return
+    except OSError:
         return
     for raw_line in path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()

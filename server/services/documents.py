@@ -1,4 +1,4 @@
-"""文档入库：解析成 DocumentModel → 保存页面与块 → 执行抽取运行。"""
+"""文档入库：解析成 DocumentModel → 保存页面与块 → 创建分析任务（由工作线程或调用方驱动抽取，不在入库请求里做）。"""
 from __future__ import annotations
 
 import hashlib
@@ -9,8 +9,9 @@ from pathlib import Path
 
 from ..db import connect, database_path, now, transaction
 from ..embeddings import get_provider
+from ..jobs import create_job, get_job, run_job
 from .document_model import DocumentModel, parse_document
-from .extraction_runs import MODES, _search_text, run_extraction
+from .extraction_runs import MODES, _search_text
 
 __all__ = ["default_mode", "ingest_document", "seed_database", "reindex_all"]
 
@@ -53,18 +54,17 @@ def ingest_document(filename: str, payload: bytes, model: DocumentModel, mode: s
         _store_blocks(conn, document_id, model)
     try:
         stored_path.write_bytes(payload)
-        run = run_extraction(model.blocks, document_id, mode or default_mode(), llm, model.parser_version)
+        job, _ = create_job(document_id, mode or default_mode(), llm=llm)
     except Exception:
         _discard(document_id, stored_path)
         raise
     with connect() as conn:
-        count = conn.execute("SELECT requirement_count FROM documents WHERE id = ?", (document_id,)).fetchone()[0]
         conn.execute("UPDATE documents SET embedding_model = ? WHERE id = ?", (get_provider().model, document_id))
-    return {"id": document_id, "name": Path(filename).name, "requirement_count": count, "page_count": model.page_count, "block_count": len(model.blocks), "run": run, "parser": model.summary()}
+    return {"id": document_id, "name": Path(filename).name, "page_count": model.page_count, "block_count": len(model.blocks), "parser": model.summary(), "job": job}
 
 
 def seed_database() -> None:
-    from ..llm import get_llm
+    """空库启动时放入内置样例：每份以 rules 建任务并同步跑完，保证启动后首页就有数据。跑不完服务不启动。"""
     from .sample_data import SAMPLE_DOCUMENTS
 
     with connect() as conn:
@@ -73,29 +73,55 @@ def seed_database() -> None:
     for filename, text in SAMPLE_DOCUMENTS:
         payload = text.encode("utf-8")
         model = parse_document(filename, payload, hashlib.sha256(payload).hexdigest())
-        ingest_document(filename, payload, model, "rules", None)
+        job_id = ingest_document(filename, payload, model, "rules", None)["job"]["id"]
+        run_job(job_id)
+        job = get_job(job_id)
+        if job is None or job["status"] != "needs_review":
+            state = "任务不存在" if job is None else f"{job['status']}：{job['error']}"
+            raise RuntimeError(f"内置样例《{filename}》的规则抽取没有完成（{state}），服务不启动")
 
 
 def reindex_all() -> dict:
-    """Atomically replace vectors with the active provider; business records stay untouched."""
+    """Atomically replace vectors of requirements and evidence items with the active provider; business records stay untouched.
+
+    清单在事务外读、向量在事务外算，最后才在一个事务里替换。替换只删两类旧行：这次读到的那些条目的，以及不属于当前提供者的
+    （换了提供者或维度之后它们再也查不到）。读清单之后才入库的需求、才录入的证据不在清单里，它们的向量本来就是按当前提供者写的，
+    保留不动——整表删除会把它们清掉，之后向量检索查不到，也没有任何提示。
+    """
     import struct
 
     from ..embeddings import get_provider
+    from .evidence import evidence_search_text
 
     provider = get_provider()
     with connect() as conn:
         rows = conn.execute("SELECT id, original_text, normalized_text FROM requirements ORDER BY rowid").fetchall()
-    texts = [_search_text({"quote": row["original_text"], "requirement_text": row["normalized_text"]}) for row in rows]
-    vectors: list[list[float]] = []
-    for start in range(0, len(rows), 64):
-        vectors.extend(provider.embed(texts[start:start + 64]))
+        # 未撤销的证据条目也在这个提供者下重建：向量查询按提供者、模型和维度过滤，切换之后它们的旧向量再也查不到。
+        items = conn.execute("SELECT id, title, content FROM evidence_items WHERE revoked_at IS NULL ORDER BY rowid").fetchall()
+
+    def embed_all(texts: list[str]) -> list[list[float]]:
+        vectors: list[list[float]] = []
+        for start in range(0, len(texts), 64):
+            vectors.extend(provider.embed(texts[start:start + 64]))
+        return vectors
+
+    vectors = embed_all([_search_text({"quote": row["original_text"], "requirement_text": row["normalized_text"]}) for row in rows])
+    item_vectors = embed_all([evidence_search_text(row) for row in items])
+    current = (provider.provider, provider.model, provider.dimension)
     with transaction() as conn:
-        conn.execute("DELETE FROM embeddings")
+        for table, column, ids in (("embeddings", "requirement_id", [row["id"] for row in rows]), ("evidence_embeddings", "evidence_id", [row["id"] for row in items])):
+            conn.execute(f"DELETE FROM {table} WHERE {column} IN (SELECT value FROM json_each(?)) OR NOT (provider = ? AND model = ? AND dimension = ?)", (json.dumps(ids), *current))
         for row, vector in zip(rows, vectors):
             conn.execute(
                 "INSERT INTO embeddings(requirement_id, provider, model, dimension, vector) VALUES(?,?,?,?,?)",
-                (row["id"], provider.provider, provider.model, provider.dimension, struct.pack(f"{len(vector)}f", *vector)),
+                (row["id"], *current, struct.pack(f"{len(vector)}f", *vector)),
+            )
+        for row, vector in zip(items, item_vectors):
+            conn.execute(
+                "INSERT INTO evidence_embeddings(evidence_id, provider, model, dimension, vector) VALUES(?,?,?,?,?)",
+                (row["id"], *current, struct.pack(f"{len(vector)}f", *vector)),
             )
         conn.execute("UPDATE documents SET embedding_model = ?", (provider.model,))
-        conn.execute("INSERT INTO audit_events(requirement_id, action, detail, created_at) VALUES(NULL,'embedding_reindexed',?,?)", (f"{provider.model} · {len(rows)} 条需求", now()))
-    return {"count": len(rows), **provider.describe()}
+        summary = f"{provider.model} · {len(rows)} 条需求" + (f" · {len(items)} 条证据" if items else "")
+        conn.execute("INSERT INTO audit_events(requirement_id, action, detail, created_at) VALUES(NULL,'embedding_reindexed',?,?)", (summary, now()))
+    return {"count": len(rows), "evidence_count": len(items), **provider.describe()}

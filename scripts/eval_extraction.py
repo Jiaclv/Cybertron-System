@@ -25,13 +25,32 @@ sys.path.insert(0, str(ROOT))
 
 from server.db import connect, init_database, list_requirements, now, transaction  # noqa: E402
 from server.embeddings.factory import load_env_file  # noqa: E402
-from server.llm import get_llm  # noqa: E402
+from server.jobs import AnalysisError  # noqa: E402
+from server.llm import LLMError, get_llm  # noqa: E402
 from server.services.document_model import parse_document  # noqa: E402
 from server.services.extraction import is_mandatory  # noqa: E402
 from server.services.extraction_runs import run_extraction  # noqa: E402
 from server.services.llm_extraction import normalize_for_match  # noqa: E402
 
 MATCH_THRESHOLD = 0.85
+EXIT_UNAVAILABLE = 2  # 模型未配置或配置有误：评测根本没有开始
+
+
+def model_for(modes: list[str]) -> tuple[object, int]:
+    """评测要用的模型和退出码（0 表示可以继续）。
+
+    请求的模式里有 llm 或 hybrid 而模型不可用时明确失败：评测不会退回规则通道，否则表里的 llm / hybrid 一行其实是规则通道的成绩。
+    这个检查在创建任何数据库之前做。
+    """
+    try:
+        llm = get_llm()
+    except LLMError as exc:
+        print(f"失败：模型配置有误，评测没有开始：{exc}")
+        return None, EXIT_UNAVAILABLE
+    if llm is None and any(mode in ("llm", "hybrid") for mode in modes):
+        print("失败：请求的模式里有 llm 或 hybrid，但 LLM 未配置，评测没有开始。请在 .env 中配置模型后重试，或只用 --modes rules 评测规则通道；评测不会自动退回规则通道。")
+        return None, EXIT_UNAVAILABLE
+    return llm, 0
 
 
 def covers(gold: str, prediction: str) -> bool:
@@ -90,7 +109,7 @@ def run_in_temp_database(model, mode: str, llm) -> tuple[dict, list[dict]]:
             "INSERT INTO document_blocks(id, document_id, page, page_estimated, idx, kind, level, text, bbox, table_json, needs_ocr, parser_version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             [(block.block_id, document_id, block.page, int(block.page_estimated), block.index, block.kind, block.level, block.text, None, None, int(block.needs_ocr), model.parser_version) for block in model.blocks],
         )
-    run = run_extraction(model.blocks, document_id, mode, llm, model.parser_version)
+    run = run_extraction(model.blocks, document_id, mode, llm, model.parser_version, document_name=model.filename)
     with connect() as conn:
         predictions = [item for item in list_requirements(conn) if item["document_id"] == document_id]
     return run, predictions
@@ -137,19 +156,27 @@ def main() -> int:
     if any(item.get("mandatory") is None for item in gold_items):
         print("提示：金标里存在未填写 mandatory 的条目，召回统计将按原文是否含强制表达推断。")
 
+    modes = [item.strip() for item in args.modes.split(",") if item.strip()]
+    llm, exit_code = model_for(modes)
+    if exit_code:
+        return exit_code
+
     # 评测只看抽取结果：强制使用本地 Embedding，避免把 .env 里配置的外部 Embedding API 当成评测开销。
     os.environ["CYBERTRON_EMBEDDING_PROVIDER"] = "local"
-    llm = get_llm()
     results: dict[str, dict] = {}
     # Windows 下 SQLite 句柄可能到进程退出才释放，临时目录清理失败不应影响评测结果。
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         os.environ["CYBERTRON_DB_PATH"] = os.path.join(temp, "eval.db")
         init_database()
         table_texts = [normalize_for_match(block.text) for block in model.blocks if block.table]
-        for mode in [item.strip() for item in args.modes.split(",") if item.strip()]:
+        for mode in modes:
             runs = []
             for _ in range(max(1, args.repeat)):
-                run, predictions = run_in_temp_database(model, mode, llm)
+                try:
+                    run, predictions = run_in_temp_database(model, mode, llm)
+                except AnalysisError as exc:  # 没有自动降级：需要模型而没有模型、或任何一个单元调用失败，都明确失败
+                    print(f"失败：模式 {mode} 的抽取没有完成，评测中止：{exc.message}")
+                    return 1
                 runs.append(evaluate(gold_items, predictions, table_texts, run["stats"]))
             first = runs[0]
             summary = {key: first[key] for key in ("gold", "predictions", "tp", "precision", "recall", "recall_mandatory", "recall_table", "recall_implicit", "merged", "split", "llm_accepted", "llm_rejected", "rejected_by_reason", "uncovered_rule_hits", "warnings", "missed", "extra")}

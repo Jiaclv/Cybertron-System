@@ -9,7 +9,8 @@ import { SearchView } from './components/SearchView'
 import { Sidebar } from './components/Sidebar'
 import { InlineError } from './components/Ui'
 import { api } from './lib/api'
-import { positionOf, stepRequirement } from './lib/requirementsFilter'
+import { useJobNotices } from './lib/jobTracker'
+import { positionOf, reviewQueue, stepRequirement } from './lib/requirementsFilter'
 import type { DashboardData, DocumentSummary, Requirement, ViewKey } from './types'
 
 const titles: Record<ViewKey, string> = { overview: '工作台总览', requirements: '需求评审', documents: '文档中心', search: '混合检索', modules: '模块与接入' }
@@ -36,6 +37,8 @@ export default function App() {
     if (toastTimer.current) window.clearTimeout(toastTimer.current)
     toastTimer.current = window.setTimeout(() => setToast(''), 4000)
   }, [])
+  // 某个分析任务从进行中走到终态时的提示统一从这里发出：不管它的结束是在文档行、文档详情还是轮询里被看到的，都只提示一次。
+  useJobNotices(notify)
 
   const loadAll = useCallback(async () => {
     const [dashboardData, documentData, requirementData] = await Promise.all([api.dashboard(), api.documents(), api.requirements({})])
@@ -61,10 +64,11 @@ export default function App() {
     if (!query.trim()) return
     setSearchQuery(query.trim()); setSearchVersion(value => value + 1); setSelected(null); navigate('search')
   }
-  const saved = async (updated: Requirement) => {
+  // message 是候选操作自己的提示（接受、人工修改、驳回）；评审保存不带它，仍是"已保存，修订版本 N"。
+  const saved = async (updated: Requirement, message?: string) => {
     setSelected(updated)
     setRequirements(items => items.map(item => item.id === updated.id ? updated : item))
-    notify(`REQ-${updated.id.split('-')[0].toUpperCase()} 已保存，修订版本 ${updated.revision}`)
+    notify(message ?? `REQ-${updated.id.split('-')[0].toUpperCase()} 已保存，修订版本 ${updated.revision}`)
     const dashboardData = await api.dashboard()
     setDashboard(dashboardData)
   }
@@ -82,16 +86,17 @@ export default function App() {
         {loading && <div className="initial-loading"><div className="loading-brand"><span>C</span></div><LoaderCircle className="spin" size={22} /><strong>正在连接赛博坦本地工作区</strong><p>读取文档、需求与模块状态…</p></div>}
         {!loading && error && <div className="fatal-state"><InlineError message={`${error}。请确认本地 API 服务已启动。`} /><button className="button button-primary" onClick={retry}>重新连接</button></div>}
         {!loading && !error && dashboard && <>
-          {view === 'overview' && <Dashboard data={dashboard} highRisk={requirements.filter(item => item.risk === 'high')} onNavigate={navigate} onSelectRequirement={setSelected} />}
+          {view === 'overview' && <Dashboard data={dashboard} highRisk={reviewQueue(requirements)} onNavigate={navigate} onSelectRequirement={setSelected} />}
           {view === 'requirements' && <Requirements items={requirements} onSelect={setSelected} />}
-          {view === 'documents' && <Documents documents={documents} llmConfigured={Boolean(dashboard.llm.configured)} onPreview={setPreviewDocument} onChanged={loadAll} notify={notify} />}
-          {view === 'search' && <SearchView key={searchVersion} initialQuery={searchQuery} onSelect={setSelected} />}
+          {view === 'documents' && <Documents documents={documents} llmConfigured={Boolean(dashboard.llm.configured)} llmError={dashboard.llm.error || ''} onPreview={setPreviewDocument} onChanged={loadAll} notify={notify} onNavigate={navigate} />}
+          {view === 'search' && <SearchView key={searchVersion} initialQuery={searchQuery} onSelect={setSelected} llmConfigured={Boolean(dashboard.llm.configured)} llmError={dashboard.llm.error || ''} onNavigate={navigate} notify={notify} />}
           {view === 'modules' && <Modules embedding={dashboard.embedding} llm={dashboard.llm} notify={notify} onChanged={loadAll} />}
         </>}
       </div>
     </main>
-    {selected && <RequirementDrawer key={`${selected.id}-${selected.revision}`} item={selected} position={positionOf(requirements, selected.id)} onClose={() => setSelected(null)} onSaved={saved} onStep={offset => { const next = stepRequirement(requirements, selected.id, offset); if (next) setSelected(next) }} onLocate={item => { setSelected(null); navigate('documents'); setPreviewDocument(item.document_id); setFocusBlock(item.block_ids[0] ?? null) }} onFindSimilar={item => startSearch(item.original_text.slice(0, 100))} />}
-    {previewDocument && <DocumentDialog id={previewDocument} focusBlockId={focusBlock} onClose={() => { setPreviewDocument(null); setFocusBlock(null) }} onChanged={loadAll} notify={notify} />}
+    {/* 抽屉的 key 是需求 id 加修订版本：接受符合性建议、保存评审都会让修订版本变化，抽屉整体重新挂载，表单状态重新取自最新的需求。 */}
+    {selected && <RequirementDrawer key={`${selected.id}-${selected.revision}`} item={selected} position={positionOf(requirements, selected.id)} onClose={() => setSelected(null)} onSaved={saved} onStep={offset => { const next = stepRequirement(requirements, selected.id, offset); if (next) setSelected(next) }} onLocate={item => { setSelected(null); navigate('documents'); setPreviewDocument(item.document_id); setFocusBlock(item.block_ids[0] ?? null) }} onFindSimilar={item => startSearch(item.original_text.slice(0, 100))} llmConfigured={Boolean(dashboard?.llm.configured)} llmError={dashboard?.llm.error || ''} onNavigate={navigate} notify={notify} />}
+    {previewDocument && dashboard && <DocumentDialog id={previewDocument} focusBlockId={focusBlock} llmConfigured={Boolean(dashboard.llm.configured)} llmError={dashboard.llm.error || ''} onClose={() => { setPreviewDocument(null); setFocusBlock(null) }} onChanged={loadAll} notify={notify} onNavigate={navigate} />}
     {toast && <div className="toast" role="status"><CheckCircle2 size={18} /><span>{toast}</span><button className="icon-button" onClick={() => setToast('')} aria-label="关闭提示"><X size={16} /></button></div>}
   </div>
 }
