@@ -1,67 +1,96 @@
+"""规则通道 v2：在 DocumentModel 的块上做确定性候选抽取。
+
+两个用途：没有 LLM 时的候选来源，以及有 LLM 时的召回安全网——规则命中而 LLM 未覆盖的块进人工队列。
+旧版逐"视觉行"匹配且只认中文触发词；这里按块取句，中英双语，长片段拆句而不是丢弃。
+"""
 from __future__ import annotations
 
 import re
 
-TRIGGERS = ("应", "须", "需要", "不得", "严禁", "必须", "不低于", "不超过", "至少", "满足", "符合", "支持", "提供", "具备", "遵循", "按照", "通过")
-MANDATORY = ("必须", "须", "应", "不得", "严禁", "不低于", "不超过", "至少", "满足", "符合")
+from ..taxonomy import classify_by_keywords
+from .document_model import Block
 
-CATEGORY_RULES = {
-    "性能参数": ("效率", "容量", "功率", "防护", "温度", "湿度", "噪声", "响应时间", "ip"),
-    "接口集成": ("接口", "协议", "通讯", "通信", "接入", "api", "modbus", "iec"),
-    "安全合规": ("消防", "安全", "认证", "验收", "防爆", "接地", "绝缘", "应急"),
-    "交付验收": ("交付", "工期", "验收", "测试", "试运行", "到货", "调试"),
-    "文档服务": ("报告", "文档", "图纸", "手册", "培训", "质保", "运维"),
-    "企业资质": ("资质", "业绩", "证书", "投标"),
-}
-DISCIPLINE_RULES = {
-    "消防": ("消防", "火灾", "灭火", "可燃气体"),
-    "电气": ("电气", "电压", "电流", "接地", "绝缘", "并网", "pcs"),
-    "热管理": ("温度", "湿度", "空调", "液冷", "热管理"),
-    "软件与通信": ("软件", "系统", "接口", "协议", "通信", "通讯", "bms", "ems"),
-    "结构": ("结构", "防护", "箱体", "基础", "抗震"),
-    "项目管理": ("交付", "工期", "培训", "文档", "报告", "验收", "质保"),
-}
+RULES_VERSION = "rules-v2"
+
+# 排除"供应/应用/响应/感应/应力/应变/应急"等常见误命中后的"应"；"应当/应该/应能/应给出"仍视为强制表达。
+YING = re.compile(r"(?<![供适相对效照响呼感热内顺接])应(?![用答变急酬许允战考征聘景运接力付])")
+TRIGGERS_CN = ("必须", "须", "不得", "严禁", "需要", "不低于", "不超过", "至少", "满足", "符合", "支持", "提供", "具备", "遵循", "按照", "禁止", "不应", "不允许", "宜")
+TRIGGERS_EN = re.compile(
+    r"\b(?:shall|must|should|is\s+required|are\s+required|required\s+to|required|in\s+accordance\s+with|compl(?:y|ies|iance)\s+with|not\s+exceed|not\s+be\s+less\s+than|not\s+be\s+greater\s+than|at\s+least|no\s+more\s+than|be\s+provided|will\s+be)\b",
+    re.I,
+)
+MANDATORY_CN = ("必须", "须", "不得", "严禁", "不低于", "不超过", "至少", "满足", "符合", "禁止", "不应", "不允许")
+MANDATORY_EN = re.compile(r"\b(?:shall|must|is\s+required|are\s+required|required\s+to|shall\s+not|must\s+not)\b", re.I)
+SENTENCE_SPLIT = re.compile(r"(?<=[。；;！!？?])\s*|(?<=[.])\s+(?=[A-Z0-9(\"'“])")
+MAX_FRAGMENT = 400
 
 
-def _classify(text: str, rules: dict[str, tuple[str, ...]], default: str) -> str:
-    lowered = text.lower()
-    for label, keywords in rules.items():
-        if any(keyword in lowered for keyword in keywords):
-            return label
-    return default
+def has_trigger(text: str) -> bool:
+    return YING.search(text) is not None or any(word in text for word in TRIGGERS_CN) or TRIGGERS_EN.search(text) is not None
 
 
-def extract_requirements(pages: list[dict]) -> list[dict]:
-    """Deterministic first-pass candidates. Every item retains its exact source span text."""
+def modality_evidence(text: str) -> str | None:
+    match = YING.search(text)
+    if match:
+        return "应"
+    for word in MANDATORY_CN:
+        if word in text:
+            return word
+    match = MANDATORY_EN.search(text)
+    return match.group(0).lower() if match else None
+
+
+def is_mandatory(text: str) -> bool:
+    return modality_evidence(text) is not None
+
+
+def _too_short(text: str) -> bool:
+    cjk = len(re.findall(r"[\u3400-\u9fff]", text))
+    return len(text) < (4 if cjk else 8)
+
+
+def split_fragments(block: Block) -> list[str]:
+    if block.table:
+        return [" | ".join(cell for cell in row if cell) for row in block.table["rows"] if any(cell for cell in row)]
+    fragments = [re.sub(r"\s+", " ", part).strip() for part in SENTENCE_SPLIT.split(block.text)]
+    result: list[str] = []
+    for fragment in fragments:
+        if not fragment:
+            continue
+        if len(fragment) > MAX_FRAGMENT:
+            result.extend(part.strip() for part in re.split(r"[，,]", fragment) if part.strip())
+        else:
+            result.append(fragment)
+    return result
+
+
+def rule_hit_block_ids(blocks: list[Block]) -> set[str]:
+    return {block.block_id for block in blocks if block.text and block.kind not in {"header_footer", "image_only_page"} and has_trigger(block.text)}
+
+
+def extract_rule_candidates(blocks: list[Block]) -> list[dict]:
     candidates: list[dict] = []
     seen: set[str] = set()
-    for page in pages:
-        paragraph_number = 0
-        for raw_line in page["text"].splitlines():
-            line = raw_line.strip()
-            if not line:
+    for block in blocks:
+        if not block.text or block.kind in {"header_footer", "image_only_page"}:
+            continue
+        for fragment in split_fragments(block):
+            if _too_short(fragment) or not has_trigger(fragment):
                 continue
-            paragraph_number += 1
-            fragments = re.split(r"(?<=[。；;！!])\s*", line)
-            for fragment in fragments:
-                text = re.sub(r"\s+", " ", fragment).strip()
-                if len(text) < 8 or not any(trigger in text for trigger in TRIGGERS):
-                    continue
-                if len(text) > 600:
-                    continue
-                normalized = text.casefold()
-                if normalized in seen:
-                    continue
-                seen.add(normalized)
-                risk = "high" if any(word in text for word in ("不得", "严禁", "必须", "消防", "安全", "验收", "资质", "质保")) else "medium"
-                candidates.append({
-                    "source_locator": f"第 {page['page']} 页 · 段落 {paragraph_number}",
-                    "original_text": text,
-                    "normalized_text": text,
-                    "category": _classify(text, CATEGORY_RULES, "功能要求"),
-                    "discipline": _classify(text, DISCIPLINE_RULES, "通用"),
-                    "mandatory": any(word in text for word in MANDATORY),
-                    "risk": risk,
-                    "extraction_method": "规则候选 v1 · 待人工确认",
-                })
+            key = re.sub(r"\s+", "", fragment).casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            candidates.append({
+                "source": "rules",
+                "block_ids": [block.block_id],
+                "page": block.page,
+                "quote": fragment,
+                "requirement_text": fragment,
+                "mandatory": is_mandatory(fragment),
+                "modality": modality_evidence(fragment),
+                **classify_by_keywords(fragment),
+                "confidence": None,
+                "extraction_method": f"规则候选 {RULES_VERSION} · 待人工确认",
+            })
     return candidates

@@ -18,7 +18,7 @@ export function Sidebar({ active, onChange, mobile = false, onClose }: { active:
     </div>
     <div className="project-context">
       <span className="project-label">当前项目 · 内置样例</span>
-      <strong>华东储能电站一期</strong>
+      <strong>变压器出口投标（演示）</strong>
       <span>需求智能与投标评审</span>
     </div>
     <nav className="nav-list">
@@ -32,7 +32,7 @@ export function Sidebar({ active, onChange, mobile = false, onClose }: { active:
     </nav>
     <div className="sidebar-footer">
       <div className="runtime-row"><span className="live-dot" /><div><strong>本地工作区</strong><span>数据保存在本机 SQLite</span></div></div>
-      <div className="sidebar-version"><span>FOUNDATION BUILD</span><span>v0.1.0</span></div>
+      <div className="sidebar-version"><span>LLM-FIRST BUILD</span><span>v0.2.0</span></div>
     </div>
   </aside>
 }

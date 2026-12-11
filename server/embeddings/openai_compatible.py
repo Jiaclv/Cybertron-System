@@ -5,6 +5,7 @@ import os
 
 import httpx
 
+from ..sanitize import display_url
 from .base import EmbeddingProvider
 
 
@@ -31,7 +32,9 @@ class OpenAICompatibleEmbedding(EmbeddingProvider):
             json={"model": self.model, "input": texts, "encoding_format": "float"},
             timeout=self.timeout,
         )
-        response.raise_for_status()
+        if response.status_code >= 400:
+            # 不往外抛 httpx 的原始异常：它的消息里带着完整地址，而地址里可能写着查询串凭据。
+            raise httpx.HTTPError(f"Embedding 服务返回 {response.status_code}")
         payload = response.json()
         data = sorted(payload["data"], key=lambda item: item["index"])
         vectors = [[float(value) for value in item["embedding"]] for item in data]
@@ -48,6 +51,6 @@ class OpenAICompatibleEmbedding(EmbeddingProvider):
     def describe(self) -> dict:
         return {
             **super().describe(),
-            "base_url": self.base_url,
+            "base_url": display_url(self.base_url),
             "api_key_configured": bool(self.api_key),
         }
